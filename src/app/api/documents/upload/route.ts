@@ -1,0 +1,163 @@
+import { NextRequest, NextResponse } from "next/server";
+import crypto from "node:crypto";
+import { eq } from "drizzle-orm";
+import { auth } from "@/auth";
+import { db } from "@/db";
+import { documents, folders } from "@/db/schema";
+import { assertPermission } from "@/lib/rbac";
+import { uploadFileToDrive } from "@/lib/google-drive";
+import { recordAuditLog } from "@/lib/audit";
+
+const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024;
+
+export async function POST(req: NextRequest) {
+  const session = await auth();
+
+  if (!session?.user?.email) {
+    return NextResponse.json(
+      { error: "Sesi belum aktif. Silakan login terlebih dahulu." },
+      { status: 401 }
+    );
+  }
+
+  const perm = assertPermission(session.user.role, "upload_document");
+  if (!perm.ok) {
+    return NextResponse.json({ error: perm.message }, { status: perm.status });
+  }
+
+  const formData = await req.formData().catch(() => null);
+  if (!formData) {
+    return NextResponse.json(
+      { error: "Format request harus berupa multipart/form-data." },
+      { status: 400 }
+    );
+  }
+
+  const fileEntry = formData.get("file");
+  const folderId =
+    typeof formData.get("folderId") === "string"
+      ? String(formData.get("folderId")).trim()
+      : "";
+  const rawTitle =
+    typeof formData.get("title") === "string"
+      ? String(formData.get("title")).trim()
+      : "";
+  const rawCreatedByLabel =
+    typeof formData.get("createdByLabel") === "string"
+      ? String(formData.get("createdByLabel")).trim()
+      : "";
+
+  if (!(fileEntry instanceof File)) {
+    return NextResponse.json(
+      { error: "File dokumen wajib disertakan pada field 'file'." },
+      { status: 400 }
+    );
+  }
+
+  if (!folderId) {
+    return NextResponse.json(
+      { error: "Folder tujuan (folderId) wajib dipilih." },
+      { status: 400 }
+    );
+  }
+
+  if (fileEntry.size <= 0) {
+    return NextResponse.json(
+      { error: "File yang diunggah kosong (0 byte)." },
+      { status: 400 }
+    );
+  }
+
+  if (fileEntry.size > MAX_FILE_SIZE_BYTES) {
+    return NextResponse.json(
+      { error: "Ukuran file melebihi batas maksimum 25 MB." },
+      { status: 400 }
+    );
+  }
+
+  const folderRows = await db
+    .select()
+    .from(folders)
+    .where(eq(folders.id, folderId))
+    .limit(1);
+
+  const targetFolder = folderRows[0];
+
+  if (!targetFolder) {
+    return NextResponse.json(
+      { error: "Folder tujuan tidak ditemukan di database." },
+      { status: 404 }
+    );
+  }
+
+  const arrayBuffer = await fileEntry.arrayBuffer();
+  const buffer = Buffer.from(arrayBuffer);
+
+  const cleanFileName = fileEntry.name.trim() || "dokumen";
+  const mimeType = fileEntry.type?.trim() || "application/octet-stream";
+
+  const driveUpload = await uploadFileToDrive({
+    fileName: cleanFileName,
+    mimeType,
+    buffer,
+    folderId: targetFolder.googleDriveFolderId,
+  });
+
+  const newDocId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const uploadedById = session.user.id || session.user.email;
+  const createdByLabel =
+    rawCreatedByLabel || session.user.name?.trim() || session.user.email;
+  const finalTitle =
+    rawTitle || cleanFileName.replace(/\.[^/.]+$/, "") || cleanFileName;
+
+  await db.insert(documents).values({
+    id: newDocId,
+    title: finalTitle,
+    fileName: cleanFileName,
+    mimeType,
+    fileSizeBytes: fileEntry.size,
+    googleDriveFileId: driveUpload.id,
+    googleDriveViewLink: driveUpload.webViewLink,
+    folderId: targetFolder.id,
+    uploadedBy: uploadedById,
+    createdByLabel,
+    verificationStatus: "menunggu",
+    verificationNotes: null,
+    verifiedBy: null,
+    verifiedAt: null,
+    isArchived: 0,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  await recordAuditLog({
+    actorId: session.user.id || null,
+    actorEmail: session.user.email,
+    action: "UPLOAD_DOCUMENT",
+    entityType: "document",
+    entityId: newDocId,
+    details: `Mengunggah '${finalTitle}' (${cleanFileName}) ke folder '${targetFolder.name}' (driveFileId=${driveUpload.id}).`,
+  });
+
+  return NextResponse.json(
+    {
+      message: "Dokumen berhasil diunggah ke Google Drive dan tercatat di database.",
+      document: {
+        id: newDocId,
+        title: finalTitle,
+        fileName: cleanFileName,
+        mimeType,
+        fileSizeBytes: fileEntry.size,
+        googleDriveFileId: driveUpload.id,
+        googleDriveViewLink: driveUpload.webViewLink,
+        folderId: targetFolder.id,
+        uploadedBy: uploadedById,
+        createdByLabel,
+        verificationStatus: "menunggu",
+        createdAt: now,
+      },
+    },
+    { status: 201 }
+  );
+}

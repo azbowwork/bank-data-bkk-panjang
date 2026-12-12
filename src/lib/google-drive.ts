@@ -1,0 +1,258 @@
+import { google } from "googleapis";
+import { Readable } from "node:stream";
+
+export interface DriveFolderSummary {
+  id: string;
+  name: string;
+  parentId: string | null;
+  webViewLink: string | null;
+}
+
+export interface DriveFileSummary {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  webViewLink: string | null;
+  modifiedTime: string | null;
+}
+
+export interface CreatedDriveFolder {
+  id: string;
+  webViewLink: string | null;
+}
+
+export interface UploadedDriveFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  webViewLink: string | null;
+}
+
+// ============================================================================
+// 1. Inisialisasi Klien Google Drive via Service Account
+// ============================================================================
+function getDriveClient() {
+  const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL?.trim();
+  const privateKey = (
+    process.env.GOOGLE_PRIVATE_KEY ||
+    process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY
+  )
+    ?.replace(/\\n/g, "\n")
+    .trim();
+
+  if (!clientEmail || !privateKey) {
+    throw new Error(
+      "Kredensial GOOGLE_SERVICE_ACCOUNT_EMAIL atau GOOGLE_PRIVATE_KEY belum diatur."
+    );
+  }
+
+  const auth = new google.auth.GoogleAuth({
+    credentials: {
+      client_email: clientEmail,
+      private_key: privateKey,
+    },
+    scopes: ["https://www.googleapis.com/auth/drive"],
+  });
+
+  return google.drive({ version: "v3", auth });
+}
+
+// ============================================================================
+// 2. Pembuatan Folder Baru di Google Drive
+// ============================================================================
+export async function createDriveFolder(params: {
+  name: string;
+  parentFolderId?: string | null;
+}): Promise<CreatedDriveFolder> {
+  const drive = getDriveClient();
+  const parentId =
+    params.parentFolderId?.trim() ||
+    process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID?.trim() ||
+    undefined;
+
+  const res = await drive.files.create({
+    requestBody: {
+      name: params.name,
+      mimeType: "application/vnd.google-apps.folder",
+      ...(parentId ? { parents: [parentId] } : {}),
+    },
+    fields: "id, webViewLink",
+    supportsAllDrives: true,
+  });
+
+  if (!res.data.id) {
+    throw new Error("Google Drive tidak mengembalikan ID folder baru.");
+  }
+
+  return {
+    id: res.data.id,
+    webViewLink: res.data.webViewLink ?? null,
+  };
+}
+
+// ============================================================================
+// 3. Unggah File ke Folder Google Drive Tertentu
+// ============================================================================
+export async function uploadFileToDrive(params: {
+  fileName: string;
+  mimeType: string;
+  buffer: Buffer;
+  folderId: string;
+}): Promise<UploadedDriveFile> {
+  const drive = getDriveClient();
+
+  const res = await drive.files.create({
+    requestBody: {
+      name: params.fileName,
+      mimeType: params.mimeType,
+      parents: [params.folderId],
+    },
+    media: {
+      mimeType: params.mimeType,
+      body: Readable.from(params.buffer),
+    },
+    fields: "id, name, mimeType, size, webViewLink",
+    supportsAllDrives: true,
+  });
+
+  if (!res.data.id) {
+    throw new Error("Google Drive tidak mengembalikan ID file yang diunggah.");
+  }
+
+  return {
+    id: res.data.id,
+    name: res.data.name ?? params.fileName,
+    mimeType: res.data.mimeType ?? params.mimeType,
+    size: Number(res.data.size ?? params.buffer.byteLength),
+    webViewLink: res.data.webViewLink ?? null,
+  };
+}
+
+// ============================================================================
+// 4. Mengambil Daftar Folder & Subfolder (Opsional difilter dari Folder Induk)
+// ============================================================================
+export async function listDriveFolders(
+  rootFolderId?: string | null
+): Promise<DriveFolderSummary[]> {
+  const drive = getDriveClient();
+  const allFolders: Array<{
+    id: string;
+    name: string;
+    parents?: string[];
+    webViewLink?: string | null;
+  }> = [];
+
+  let pageToken: string | undefined = undefined;
+
+  do {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const res: any = await drive.files.list({
+      q: "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+      fields: "nextPageToken, files(id, name, parents, webViewLink)",
+      pageSize: 200,
+      pageToken,
+      includeItemsFromAllDrives: true,
+      supportsAllDrives: true,
+    });
+
+    if (res.data.files) {
+      for (const f of res.data.files) {
+        if (f.id && f.name) {
+          allFolders.push({
+            id: f.id,
+            name: f.name,
+            parents: f.parents ?? [],
+            webViewLink: f.webViewLink ?? null,
+          });
+        }
+      }
+    }
+
+    pageToken = res.data.nextPageToken ?? undefined;
+  } while (pageToken);
+
+  const cleanRootId = rootFolderId?.trim();
+
+  if (!cleanRootId) {
+    return allFolders.map((f) => ({
+      id: f.id,
+      name: f.name,
+      parentId: f.parents?.[0] ?? null,
+      webViewLink: f.webViewLink ?? null,
+    }));
+  }
+
+  const includedIds = new Set<string>([cleanRootId]);
+  let added = true;
+
+  while (added) {
+    added = false;
+    for (const f of allFolders) {
+      if (includedIds.has(f.id)) continue;
+      const hasIncludedParent = (f.parents ?? []).some((p) =>
+        includedIds.has(p)
+      );
+      if (hasIncludedParent) {
+        includedIds.add(f.id);
+        added = true;
+      }
+    }
+  }
+
+  return allFolders
+    .filter((f) => includedIds.has(f.id))
+    .map((f) => ({
+      id: f.id,
+      name: f.name,
+      parentId: f.parents?.[0] ?? null,
+      webViewLink: f.webViewLink ?? null,
+    }));
+}
+
+// ============================================================================
+// 5. Mengambil Daftar File di Dalam Satu Folder Google Drive
+// ============================================================================
+export async function listDriveFilesInFolder(
+  driveFolderId: string
+): Promise<DriveFileSummary[]> {
+  const cleanFolderId = driveFolderId.trim();
+  if (!cleanFolderId) return [];
+
+  const drive = getDriveClient();
+  const files: DriveFileSummary[] = [];
+  let pageToken: string | undefined = undefined;
+
+  do {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const res: any = await drive.files.list({
+      q: `'${cleanFolderId.replace(/'/g, "\\'")}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`,
+      fields:
+        "nextPageToken, files(id, name, mimeType, size, webViewLink, modifiedTime)",
+      pageSize: 200,
+      pageToken,
+      includeItemsFromAllDrives: true,
+      supportsAllDrives: true,
+    });
+
+    if (res.data.files) {
+      for (const f of res.data.files) {
+        if (f.id && f.name) {
+          files.push({
+            id: f.id,
+            name: f.name,
+            mimeType: f.mimeType ?? "application/octet-stream",
+            size: Number(f.size ?? 0),
+            webViewLink: f.webViewLink ?? null,
+            modifiedTime: f.modifiedTime ?? null,
+          });
+        }
+      }
+    }
+
+    pageToken = res.data.nextPageToken ?? undefined;
+  } while (pageToken);
+
+  return files;
+}
