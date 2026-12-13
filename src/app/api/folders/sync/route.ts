@@ -4,7 +4,6 @@ import crypto from "node:crypto";
 import { auth } from "@/auth";
 import { db } from "@/db";
 import { documents, folders } from "@/db/schema";
-import { assertPermission } from "@/lib/rbac";
 import { listDriveFilesInFolder, listDriveFolders } from "@/lib/google-drive";
 import { recordAuditLog } from "@/lib/audit";
 
@@ -72,19 +71,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (session.user.role !== "admin") {
+    const allowedSyncRoles = new Set(["admin", "katim", "verifikator"]);
+    if (!allowedSyncRoles.has(session.user.role)) {
       return NextResponse.json(
         {
           error:
-            "Akses ditolak: sinkronisasi folder hanya diizinkan untuk role admin.",
+            "Akses ditolak: sinkronisasi folder hanya diizinkan untuk role admin, katim, dan verifikator.",
         },
         { status: 403 }
       );
-    }
-
-    const perm = assertPermission(session.user.role, "manage_folders");
-    if (!perm.ok) {
-      return NextResponse.json({ error: perm.message }, { status: perm.status });
     }
 
     const actorUserId = session.user.id || session.user.email;

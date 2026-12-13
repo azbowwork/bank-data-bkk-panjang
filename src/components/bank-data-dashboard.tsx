@@ -994,13 +994,6 @@ export function BankDataDashboard({
   );
 
   const [searchKeyword, setSearchKeyword] = useState("");
-
-  const [folderName, setFolderName] = useState("");
-  const [folderCategory, setFolderCategory] = useState<
-    "master_data" | "penilaian"
-  >("master_data");
-  const [folderParentId, setFolderParentId] = useState("");
-  const [folderIsLocked, setFolderIsLocked] = useState(false);
   const [syncRootDriveId, setSyncRootDriveId] = useState("");
   const [syncCategory, setSyncCategory] = useState<"master_data" | "penilaian">(
     "master_data"
@@ -1133,6 +1126,7 @@ export function BankDataDashboard({
     isAdmin ||
     isArsiparis ||
     userRolesList.some((r) => hasPermission(r, "manage_folders"));
+  const canSyncFolders = isAdmin || isKatim || isVerifikator;
   const canUploadDoc =
     isAdmin ||
     isKatim ||
@@ -1997,58 +1991,6 @@ export function BankDataDashboard({
         "Penautan Isi Folder Gagal",
         "Terjadi kesalahan jaringan saat menautkan isi folder.",
         "link"
-      );
-    } finally {
-      setBusyAction(false);
-    }
-  }
-
-  async function handleCreateFolder(e: React.FormEvent) {
-    e.preventDefault();
-    if (!folderName.trim()) return;
-    setBusyAction(true);
-
-    const targetName = folderName.trim();
-
-    try {
-      const res = await fetch("/api/folders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: targetName,
-          category: folderCategory,
-          parentId: folderParentId || null,
-          isLocked: folderIsLocked ? 1 : 0,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        pushNotice(
-          "error",
-          "Gagal Membuat Folder",
-          data.error || "Gagal membuat folder.",
-          "folder"
-        );
-      } else {
-        const created: FolderItem = data.folder;
-        setFolders((prev) => [...prev, created]);
-        setFolderName("");
-        setFolderParentId("");
-        setFolderIsLocked(false);
-        pushNotice(
-          "success",
-          "Folder Berhasil Dibuat",
-          data.message || `Folder "${targetName}" berhasil dibuat.`,
-          "folder"
-        );
-        await refreshAuditLogs();
-      }
-    } catch {
-      pushNotice(
-        "error",
-        "Gagal Membuat Folder",
-        "Terjadi kesalahan jaringan saat membuat folder.",
-        "folder"
       );
     } finally {
       setBusyAction(false);
@@ -4189,13 +4131,13 @@ export function BankDataDashboard({
                 Upload File
               </button>
             ) : null}
-            {(isAdmin || isArsiparis) && canManageFolders ? (
+            {canSyncFolders ? (
               <button
                 type="button"
                 onClick={jumpToManageFolders}
                 className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 cursor-pointer"
               >
-                Kelola Folder
+                Sinkronisasi Folder
               </button>
             ) : null}
           </div>
@@ -4723,7 +4665,7 @@ export function BankDataDashboard({
                 ) : null}
               </div>
 
-              {(isAdmin || isArsiparis) && canManageFolders ? (
+              {canSyncFolders ? (
                 <section
                   ref={folderManageSectionRef}
                   className="rounded-xl border border-amber-200 border-t-4 border-t-amber-600 bg-amber-50/50 p-4 shadow-2xs space-y-4"
@@ -4731,112 +4673,52 @@ export function BankDataDashboard({
                   <div className="flex items-start justify-between gap-2 border-b border-amber-200/70 pb-2">
                     <div>
                       <h2 className="text-sm font-bold text-amber-950">
-                        Kelola Folder
+                        Sinkronisasi Folder
                       </h2>
                       <p className="text-[11px] text-slate-600 mt-0.5">
-                        Buat folder/subfolder baru atau sinkronkan folder &amp;
-                        file dari Google Drive.
+                        Buat folder langsung di Google Drive lalu sinkronkan
+                        folder &amp; file ke aplikasi.
                       </p>
                     </div>
                     <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                      FOLDER
+                      SINKRONISASI
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    <form
-                      onSubmit={handleCreateFolder}
-                      className="space-y-2.5 rounded-lg border border-amber-200/80 bg-white/80 p-3"
+                  <form
+                    onSubmit={handleSyncDriveFolders}
+                    className="space-y-2.5 rounded-lg border border-amber-200/80 bg-white/80 p-3"
+                  >
+                    <p className="text-xs font-bold text-amber-950">
+                      Sinkronisasi Folder &amp; File dari Google Drive
+                    </p>
+                    <input
+                      type="text"
+                      value={syncRootDriveId}
+                      onChange={(e) => setSyncRootDriveId(e.target.value)}
+                      placeholder="Root Drive Folder ID (opsional)"
+                      className="w-full rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <select
+                      value={syncCategory}
+                      onChange={(e) =>
+                        setSyncCategory(
+                          e.target.value as "master_data" | "penilaian"
+                        )
+                      }
+                      className="w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-medium"
                     >
-                      <p className="text-xs font-bold text-amber-950">
-                        Buat Folder / Subfolder Baru
-                      </p>
-                      <input
-                        type="text"
-                        value={folderName}
-                        onChange={(e) => setFolderName(e.target.value)}
-                        placeholder="Nama folder atau subfolder"
-                        className="w-full rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs"
-                        required
-                      />
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <select
-                          value={folderCategory}
-                          onChange={(e) =>
-                            setFolderCategory(
-                              e.target.value as "master_data" | "penilaian"
-                            )
-                          }
-                          className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          <option value="master_data">master_data</option>
-                          <option value="penilaian">penilaian</option>
-                        </select>
-                        <select
-                          value={folderParentId}
-                          onChange={(e) => setFolderParentId(e.target.value)}
-                          className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          <option value="">-- Folder Induk (Root) --</option>
-                          {hierarchicalFolders.map((f) => (
-                            <option key={f.id} value={f.id}>
-                              {f.pathLabel}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={folderIsLocked}
-                          onChange={(e) => setFolderIsLocked(e.target.checked)}
-                        />
-                        <span>Kunci folder sejak dibuat</span>
-                      </label>
-                      <button
-                        type="submit"
-                        disabled={busyAction || !folderName.trim()}
-                        className="w-full rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
-                      >
-                        Simpan Folder
-                      </button>
-                    </form>
-
-                    <form
-                      onSubmit={handleSyncDriveFolders}
-                      className="space-y-2.5 rounded-lg border border-amber-200/80 bg-white/80 p-3"
+                      <option value="master_data">master_data</option>
+                      <option value="penilaian">penilaian</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={busyAction}
+                      className="w-full rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
                     >
-                      <p className="text-xs font-bold text-amber-950">
-                        Sinkronisasi Folder &amp; File dari Google Drive
-                      </p>
-                      <input
-                        type="text"
-                        value={syncRootDriveId}
-                        onChange={(e) => setSyncRootDriveId(e.target.value)}
-                        placeholder="Root Drive Folder ID (opsional)"
-                        className="w-full rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs"
-                      />
-                      <select
-                        value={syncCategory}
-                        onChange={(e) =>
-                          setSyncCategory(
-                            e.target.value as "master_data" | "penilaian"
-                          )
-                        }
-                        className="w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-medium"
-                      >
-                        <option value="master_data">master_data</option>
-                        <option value="penilaian">penilaian</option>
-                      </select>
-                      <button
-                        type="submit"
-                        disabled={busyAction}
-                        className="w-full rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
-                      >
-                        {busyAction ? "Menyinkronkan..." : "Sinkronkan Drive"}
-                      </button>
-                    </form>
-                  </div>
+                      {busyAction ? "Menyinkronkan..." : "Sinkronkan Drive"}
+                    </button>
+                  </form>
                 </section>
               ) : null}
 
