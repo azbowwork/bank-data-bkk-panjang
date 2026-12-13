@@ -48,3 +48,6 @@ bank-data-bkk-panjang.zip
 
 secret/
 bank-data-bkk-panjang.zip
+
+purge-missing-docs.mjs
+src/bank-data.zip
