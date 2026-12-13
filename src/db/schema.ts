@@ -1,4 +1,9 @@
-import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import {
+  integer,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
 
 export const users = sqliteTable("users", {
   id: text("id").primaryKey(),
@@ -6,6 +11,8 @@ export const users = sqliteTable("users", {
   name: text("name").notNull().default(""),
   role: text("role").notNull().default("pegawai"),
   rolesJson: text("roles_json"),
+  timker: text("timker"),
+  crossTeamAccess: integer("cross_team_access").notNull().default(0),
   isActive: integer("is_active").notNull().default(1),
   createdAt: text("created_at").notNull(),
   lastLoginAt: text("last_login_at"),
@@ -18,6 +25,9 @@ export const folders = sqliteTable("folders", {
   parentId: text("parent_id"),
   googleDriveFolderId: text("google_drive_folder_id").notNull(),
   isLocked: integer("is_locked").notNull().default(0),
+  isArchived: integer("is_archived").notNull().default(0),
+  archivedAt: text("archived_at"),
+  archivedBy: text("archived_by"),
   createdBy: text("created_by").notNull(),
   createdAt: text("created_at").notNull(),
 });
@@ -41,6 +51,8 @@ export const documents = sqliteTable("documents", {
   deleteRequestedBy: text("delete_requested_by"),
   deleteRequestedAt: text("delete_requested_at"),
   isArchived: integer("is_archived").notNull().default(0),
+  archivedAt: text("archived_at"),
+  archivedBy: text("archived_by"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at"),
 });
@@ -56,21 +68,48 @@ export const assessmentItems = sqliteTable("assessment_items", {
   evaluatorNotes: text("evaluator_notes"),
   evaluatedBy: text("evaluated_by"),
   evaluatedAt: text("evaluated_at"),
+  createdAt: text("created_at").notNull(),
 });
 
 export const documentAssessmentLinks = sqliteTable(
   "document_assessment_links",
   {
     id: text("id").primaryKey(),
-    documentId: text("document_id").notNull(),
-    assessmentItemId: text("assessment_item_id").notNull(),
+    documentId: text("document_id")
+      .notNull()
+      .references(() => documents.id, { onDelete: "cascade" }),
+    assessmentItemId: text("assessment_item_id")
+      .notNull()
+      .references(() => assessmentItems.id, { onDelete: "cascade" }),
     linkedBy: text("linked_by").notNull(),
     linkedAt: text("linked_at").notNull(),
   },
   (table) => [
-    uniqueIndex("doc_assessment_links_unique_idx").on(
+    uniqueIndex("doc_assessment_unique_idx").on(
       table.documentId,
       table.assessmentItemId
+    ),
+  ]
+);
+
+export const folderLinks = sqliteTable(
+  "folder_links",
+  {
+    id: text("id").primaryKey(),
+    documentId: text("document_id")
+      .notNull()
+      .references(() => documents.id, { onDelete: "cascade" }),
+    targetFolderId: text("target_folder_id")
+      .notNull()
+      .references(() => folders.id, { onDelete: "cascade" }),
+    googleDriveShortcutId: text("google_drive_shortcut_id"),
+    linkedBy: text("linked_by").notNull(),
+    linkedAt: text("linked_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("folder_links_doc_target_idx").on(
+      table.documentId,
+      table.targetFolderId
     ),
   ]
 );
@@ -96,21 +135,3 @@ export const activityLogs = sqliteTable("activity_logs", {
   details: text("details"),
   createdAt: text("created_at").notNull(),
 });
-
-export const folderLinks = sqliteTable(
-  "folder_links",
-  {
-    id: text("id").primaryKey(),
-    documentId: text("document_id").notNull(),
-    targetFolderId: text("target_folder_id").notNull(),
-    googleDriveShortcutId: text("google_drive_shortcut_id"),
-    linkedBy: text("linked_by").notNull(),
-    linkedAt: text("linked_at").notNull(),
-  },
-  (table) => [
-    uniqueIndex("folder_links_doc_target_idx").on(
-      table.documentId,
-      table.targetFolderId
-    ),
-  ]
-);

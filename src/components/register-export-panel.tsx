@@ -4,10 +4,9 @@ import React, { useEffect, useMemo, useState } from "react";
 import type { DocumentItem, FolderItem } from "@/components/bank-data-dashboard";
 
 interface RegisterExportPanelProps {
-  documents: DocumentItem[];
-  folders: FolderItem[];
-  folderPathById: Map<string, string>;
-  onPreviewDoc: (doc: DocumentItem) => void;
+  documents?: DocumentItem[];
+  folders?: FolderItem[];
+  folderPathById?: Map<string, string> | Record<string, string>;
   onLinkDoc?: (doc: DocumentItem) => void;
   canLink?: boolean;
 }
@@ -74,11 +73,20 @@ function toFileSlug(title: string): string {
   return slug || "register-dokumen";
 }
 
+function getDrivePreviewHref(doc: DocumentItem): string | null {
+  if (doc.googleDriveFileId && doc.googleDriveFileId.trim()) {
+    return `https://drive.google.com/file/d/${encodeURIComponent(doc.googleDriveFileId.trim())}/preview`;
+  }
+  if (doc.googleDriveViewLink && doc.googleDriveViewLink.trim()) {
+    return doc.googleDriveViewLink.trim();
+  }
+  return null;
+}
+
 export function RegisterExportPanel({
   documents,
   folders,
   folderPathById,
-  onPreviewDoc,
   onLinkDoc,
   canLink = false,
 }: RegisterExportPanelProps) {
@@ -93,6 +101,26 @@ export function RegisterExportPanel({
   const [exportFormat, setExportFormat] = useState<"excel" | "csv">("excel");
   const [newPresetLabel, setNewPresetLabel] = useState("");
   const [newPresetQuery, setNewPresetQuery] = useState("");
+
+  const safeDocuments = useMemo(
+    () => (Array.isArray(documents) ? documents : []),
+    [documents]
+  );
+
+  const safeFolders = useMemo(
+    () => (Array.isArray(folders) ? folders : []),
+    [folders]
+  );
+
+  const safeFolderPathById = useMemo(() => {
+    if (folderPathById instanceof Map) {
+      return folderPathById;
+    }
+    if (folderPathById && typeof folderPathById === "object") {
+      return new Map<string, string>(Object.entries(folderPathById));
+    }
+    return new Map<string, string>();
+  }, [folderPathById]);
 
   useEffect(() => {
     try {
@@ -138,14 +166,14 @@ export function RegisterExportPanel({
 
   const folderById = useMemo(() => {
     const map = new Map<string, FolderItem>();
-    for (const f of folders) map.set(f.id, f);
+    for (const f of safeFolders) map.set(f.id, f);
     return map;
-  }, [folders]);
+  }, [safeFolders]);
 
   const filteredRows = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
 
-    return documents
+    return safeDocuments
       .filter((doc) => {
         const folder = folderById.get(doc.folderId);
         if (categoryFilter !== "all") {
@@ -157,12 +185,15 @@ export function RegisterExportPanel({
         }
 
         const pathLabel = (
-          folderPathById.get(doc.folderId) ??
+          safeFolderPathById.get(doc.folderId) ??
           folder?.name ??
           ""
         ).toLowerCase();
-        const titleAndFile = `${doc.title} ${doc.fileName}`.trim().toLowerCase();
-        const fullHaystack = `${titleAndFile} ${pathLabel} ${doc.createdByLabel.toLowerCase()}`;
+        const titleAndFile = `${doc.title ?? ""} ${doc.fileName ?? ""}`
+          .trim()
+          .toLowerCase();
+        const createdBy = (doc.createdByLabel ?? "").toLowerCase();
+        const fullHaystack = `${titleAndFile} ${pathLabel} ${createdBy}`;
 
         if (activePreset?.excludeTokens?.length) {
           const excluded = activePreset.excludeTokens.some((tok) =>
@@ -175,14 +206,18 @@ export function RegisterExportPanel({
         return hasWordOrToken(fullHaystack, kw);
       })
       .sort((a, b) =>
-        (a.fileName || a.title).localeCompare(b.fileName || b.title, "id", {
-          sensitivity: "base",
-        })
+        (a.fileName || a.title || "").localeCompare(
+          b.fileName || b.title || "",
+          "id",
+          {
+            sensitivity: "base",
+          }
+        )
       );
   }, [
-    documents,
+    safeDocuments,
     folderById,
-    folderPathById,
+    safeFolderPathById,
     categoryFilter,
     statusFilter,
     activePreset,
@@ -266,10 +301,12 @@ export function RegisterExportPanel({
       idx + 1,
       doc.fileName || doc.title,
       doc.title,
-      folderPathById.get(doc.folderId) ?? doc.folderId,
+      safeFolderPathById.get(doc.folderId) ??
+        folderById.get(doc.folderId)?.name ??
+        doc.folderId,
       doc.createdByLabel,
       doc.verificationStatus,
-      (doc.fileSizeBytes / 1024).toFixed(1),
+      ((doc.fileSizeBytes ?? 0) / 1024).toFixed(1),
       doc.createdAt ? new Date(doc.createdAt).toLocaleDateString("id-ID") : "",
     ]);
 
@@ -344,7 +381,10 @@ export function RegisterExportPanel({
 
     const tableRowsHtml = filteredRows
       .map((doc, idx) => {
-        const folderPath = folderPathById.get(doc.folderId) ?? doc.folderId;
+        const folderPath =
+          safeFolderPathById.get(doc.folderId) ??
+          folderById.get(doc.folderId)?.name ??
+          doc.folderId;
         return `
           <tr>
             <td style="text-align:center;">${idx + 1}</td>
@@ -629,55 +669,67 @@ export function RegisterExportPanel({
                 </td>
               </tr>
             ) : (
-              filteredRows.map((doc, idx) => (
-                <tr key={doc.id} className="hover:bg-slate-50/80">
-                  <td className="py-2 px-3 text-slate-500">{idx + 1}</td>
-                  <td className="py-2 px-3 font-semibold text-slate-900">
-                    {doc.fileName || doc.title}
-                  </td>
-                  <td className="py-2 px-3 text-slate-600">
-                    {folderPathById.get(doc.folderId) ?? doc.folderId}
-                  </td>
-                  <td className="py-2 px-3 text-slate-600">
-                    {doc.createdByLabel}
-                  </td>
-                  <td className="py-2 px-3">
-                    <span
-                      className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
-                        doc.verificationStatus === "verified"
-                          ? "bg-emerald-100 text-emerald-800"
-                          : doc.verificationStatus === "revision"
-                            ? "bg-amber-100 text-amber-800"
-                            : doc.verificationStatus === "rejected"
-                              ? "bg-red-100 text-red-800"
-                              : "bg-slate-100 text-slate-700"
-                      }`}
-                    >
-                      {doc.verificationStatus}
-                    </span>
-                  </td>
-                  <td className="py-2 px-3 text-right">
-                    <div className="inline-flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onPreviewDoc(doc)}
-                        className="rounded bg-teal-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 cursor-pointer"
+              filteredRows.map((doc, idx) => {
+                const previewHref = getDrivePreviewHref(doc);
+                return (
+                  <tr key={doc.id} className="hover:bg-slate-50/80">
+                    <td className="py-2 px-3 text-slate-500">{idx + 1}</td>
+                    <td className="py-2 px-3 font-semibold text-slate-900">
+                      {doc.fileName || doc.title}
+                    </td>
+                    <td className="py-2 px-3 text-slate-600">
+                      {safeFolderPathById.get(doc.folderId) ??
+                        folderById.get(doc.folderId)?.name ??
+                        doc.folderId}
+                    </td>
+                    <td className="py-2 px-3 text-slate-600">
+                      {doc.createdByLabel}
+                    </td>
+                    <td className="py-2 px-3">
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          doc.verificationStatus === "verified"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : doc.verificationStatus === "revision"
+                              ? "bg-amber-100 text-amber-800"
+                              : doc.verificationStatus === "rejected"
+                                ? "bg-red-100 text-red-800"
+                                : "bg-slate-100 text-slate-700"
+                        }`}
                       >
-                        Preview
-                      </button>
-                      {canLink && onLinkDoc ? (
-                        <button
-                          type="button"
-                          onClick={() => onLinkDoc(doc)}
-                          className="rounded border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
-                        >
-                          Tautkan
-                        </button>
-                      ) : null}
-                    </div>
-                  </td>
-                </tr>
-              ))
+                        {doc.verificationStatus}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        {previewHref ? (
+                          <a
+                            href={previewHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded bg-teal-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-teal-800"
+                          >
+                            Preview
+                          </a>
+                        ) : (
+                          <span className="rounded bg-slate-100 px-2 py-1 text-[11px] text-slate-400">
+                            Preview
+                          </span>
+                        )}
+                        {canLink && onLinkDoc ? (
+                          <button
+                            type="button"
+                            onClick={() => onLinkDoc(doc)}
+                            className="rounded border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                          >
+                            Tautkan
+                          </button>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

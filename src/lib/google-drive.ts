@@ -31,9 +31,25 @@ export interface UploadedDriveFile {
 }
 
 // ============================================================================
-// 1. Inisialisasi Klien Google Drive via Service Account
+// 1. Inisialisasi Klien Google Drive (Prioritas OAuth2 Refresh Token -> Service Account)
 // ============================================================================
 function getDriveClient() {
+  const oauthClientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
+  const oauthClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
+  const oauthRefreshToken = process.env.GOOGLE_OAUTH_REFRESH_TOKEN?.trim();
+
+  if (oauthClientId && oauthClientSecret && oauthRefreshToken) {
+    const oauth2Client = new google.auth.OAuth2(
+      oauthClientId,
+      oauthClientSecret
+    );
+    oauth2Client.setCredentials({
+      refresh_token: oauthRefreshToken,
+    });
+
+    return google.drive({ version: "v3", auth: oauth2Client });
+  }
+
   const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL?.trim();
   const privateKey = (
     process.env.GOOGLE_PRIVATE_KEY ||
@@ -44,7 +60,7 @@ function getDriveClient() {
 
   if (!clientEmail || !privateKey) {
     throw new Error(
-      "Kredensial GOOGLE_SERVICE_ACCOUNT_EMAIL atau GOOGLE_PRIVATE_KEY belum diatur."
+      "Kredensial Google Drive belum diatur. Isi GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, dan GOOGLE_OAUTH_REFRESH_TOKEN (atau Service Account)."
     );
   }
 

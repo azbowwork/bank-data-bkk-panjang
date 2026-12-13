@@ -1,6 +1,8 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { eq } from "drizzle-orm";
 import { auth, signOut } from "@/auth";
 import { db } from "@/db";
 import {
@@ -13,18 +15,54 @@ import {
   folders,
   users,
 } from "@/db/schema";
-import { hasPermission, normalizeRole } from "@/lib/rbac";
+import {
+  canAccessAllTimkers,
+  hasPermission,
+  normalizeRole,
+  normalizeTimker,
+  parseRoles,
+  resolveActiveRole,
+} from "@/lib/rbac";
 import { BankDataDashboard } from "@/components/bank-data-dashboard";
+
+const ACTIVE_ROLE_COOKIE = "bkk_active_role";
 
 async function DashboardLoader() {
   await connection();
 
   const session = await auth();
-  if (!session?.user?.email) {
+  const email = session?.user?.email?.trim().toLowerCase();
+  if (!email) {
     redirect("/login");
   }
 
-  const role = normalizeRole(session.user.role);
+  const cookieStore = await cookies();
+  const cookieActiveRole = cookieStore.get(ACTIVE_ROLE_COOKIE)?.value ?? null;
+
+  const selfRows = await db
+    .select()
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1);
+
+  const selfRow = selfRows[0] ?? null;
+  const primaryRole = normalizeRole(selfRow?.role ?? session?.user?.role);
+  const roles = parseRoles(selfRow?.rolesJson, primaryRole);
+  const activeRole = resolveActiveRole(roles, cookieActiveRole, primaryRole);
+
+  const effectiveTimker =
+    normalizeTimker(selfRow?.timker) ??
+    normalizeTimker(
+      (session?.user as { timker?: string | null } | undefined)?.timker
+    ) ??
+    null;
+
+  const explicitCrossTeam = Boolean(selfRow?.crossTeamAccess);
+  const effectiveCrossTeam = canAccessAllTimkers({
+    roles,
+    activeRole,
+    crossTeamAccess: explicitCrossTeam,
+  });
 
   const [
     folderRows,
@@ -41,16 +79,29 @@ async function DashboardLoader() {
     db.select().from(folderLinks).catch(() => []),
     db.select().from(assessmentItems),
     db.select().from(documentAssessmentLinks),
-    hasPermission(role, "manage_shares")
+    hasPermission(roles, "manage_shares")
       ? db.select().from(externalShares)
       : Promise.resolve([]),
-    hasPermission(role, "manage_users")
+    hasPermission(roles, "manage_users")
       ? db.select().from(users)
-      : Promise.resolve([]),
-    hasPermission(role, "view_audit_logs")
+      : Promise.resolve(selfRow ? [selfRow] : []),
+    hasPermission(roles, "view_audit_logs")
       ? db.select().from(activityLogs)
       : Promise.resolve([]),
   ]);
+
+  const formattedUsers = userRows.map((u) => {
+    const uRoles = parseRoles(u.rolesJson, u.role);
+    const uCross = Boolean(u.crossTeamAccess);
+    return {
+      ...u,
+      roles: uRoles,
+      effectiveCrossTeamAccess: canAccessAllTimkers({
+        roles: uRoles,
+        crossTeamAccess: uCross,
+      }),
+    };
+  });
 
   async function handleSignOut() {
     "use server";
@@ -60,10 +111,14 @@ async function DashboardLoader() {
   return (
     <BankDataDashboard
       currentUser={{
-        id: session.user.id || session.user.email,
-        name: session.user.name || session.user.email,
-        email: session.user.email,
-        role,
+        id: selfRow?.id || session?.user?.id || email,
+        name: session?.user?.name || selfRow?.name || email,
+        email,
+        role: primaryRole,
+        roles,
+        activeRole,
+        timker: effectiveTimker,
+        crossTeamAccess: explicitCrossTeam,
       }}
       initialFolders={folderRows}
       initialDocuments={docRows.map((d) => ({
@@ -73,7 +128,7 @@ async function DashboardLoader() {
       initialFolderLinks={folderLinkRows}
       initialAssessments={assessmentRows}
       initialLinks={linkRows}
-      initialUsers={userRows}
+      initialUsers={formattedUsers}
       initialShares={shareRows}
       initialAuditLogs={logRows}
       onSignOut={handleSignOut}

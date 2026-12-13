@@ -1,7 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { APP_ROLES, hasPermission, type AppRole, type UserRole } from "@/lib/rbac";
+import {
+  APP_ROLES,
+  TIMKER_OPTIONS,
+  canAccessAllTimkers,
+  hasPermission,
+  normalizeTimker,
+  type AppRole,
+  type UserRole,
+} from "@/lib/rbac";
 import { ActiveRoleSwitcher } from "@/components/active-role-switcher";
 import { RegisterExportPanel } from "@/components/register-export-panel";
 import {
@@ -11,6 +19,8 @@ import {
   type OperationVariant,
 } from "@/components/operation-popup";
 
+export type VerificationStatus = "MENUNGGU" | "VERIFIED" | "REVISION" | "REJECTED";
+
 export interface FolderItem {
   id: string;
   name: string;
@@ -18,6 +28,9 @@ export interface FolderItem {
   parentId: string | null;
   googleDriveFolderId: string;
   isLocked?: number;
+  isArchived?: number;
+  archivedAt?: string | null;
+  archivedBy?: string | null;
   createdBy: string;
   createdAt: string;
 }
@@ -32,16 +45,32 @@ export interface DocumentItem {
   googleDriveViewLink: string | null;
   folderId: string;
   uploadedBy: string;
+  uploadedByEmail?: string | null;
   createdByLabel: string;
+  assignedVerifiers?: string[];
+  timkerCode?: string | null;
   verificationStatus: string;
   verificationNotes: string | null;
   verifiedBy: string | null;
   verifiedAt: string | null;
+  isShortcut?: boolean;
+  targetDocumentId?: string | null;
   isArchived: number;
+  archivedAt?: string | null;
+  archivedBy?: string | null;
   createdAt: string;
   deleteRequested?: boolean;
   deleteRequestedBy?: string | null;
   deleteRequestedAt?: string | null;
+  googleDriveShortcutId?: string | null;
+  assessmentId?: string | null;
+}
+
+export interface ResolvedDocumentItem extends DocumentItem {
+  effectiveStatus: string;
+  effectiveSizeBytes: number;
+  effectiveNotes: string | null;
+  isDuplicateCopy: boolean;
 }
 
 export interface FolderLinkItem {
@@ -58,6 +87,8 @@ export interface AssessmentItem {
   code: string;
   title: string;
   category: string;
+  component?: string;
+  subComponent?: string;
   maxScore: number;
   currentScore: number | null;
   assessmentStatus: string;
@@ -80,6 +111,9 @@ export interface WhitelistUserItem {
   name: string;
   role: string;
   rolesJson?: string | null;
+  timker?: string | null;
+  crossTeamAccess?: number | boolean | null;
+  effectiveCrossTeamAccess?: boolean;
   isActive: number;
   createdAt: string;
   lastLoginAt: string | null;
@@ -125,6 +159,8 @@ interface DashboardProps {
     role: UserRole;
     roles?: AppRole[];
     activeRole?: AppRole;
+    timker?: string | null;
+    crossTeamAccess?: number | boolean | null;
   };
   initialFolders: FolderItem[];
   initialDocuments: DocumentItem[];
@@ -142,6 +178,7 @@ type ActiveTab =
   | "folder_explorer"
   | "register"
   | "locked_folders"
+  | "archived"
   | "assessments"
   | "shares"
   | "users"
@@ -155,6 +192,69 @@ interface FolderOption {
   isLocked: boolean;
   depth: number;
   pathLabel: string;
+}
+
+const MAIN_PENILAIAN_CATEGORIES = [
+  "COI",
+  "GPG",
+  "PEKPPP",
+  "PIPK",
+  "PPID",
+  "SPIP",
+  "UPG",
+  "WBK",
+];
+
+const RECOMMENDED_SAFE_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+function normalizeStatusCode(status: string | null | undefined): string {
+  const s = (status ?? "").trim().toLowerCase();
+  if (!s || s === "menunggu" || s === "pending" || s === "unverified") {
+    return "menunggu";
+  }
+  if (s === "verified" || s === "terverifikasi" || s === "disetujui") {
+    return "verified";
+  }
+  if (s === "revision" || s === "revisi") return "revision";
+  if (s === "rejected" || s === "ditolak") return "rejected";
+  return s;
+}
+
+function isPendingVerificationStatus(status: string | null | undefined): boolean {
+  return normalizeStatusCode(status) === "menunggu";
+}
+
+function isApprovedDocumentStatus(status: string | null | undefined): boolean {
+  return normalizeStatusCode(status) === "verified";
+}
+
+function extractTimkerKeyFromText(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const match = text.match(/timker\s*([1-6])/i);
+  return match ? `timker ${match[1]}` : null;
+}
+
+function parseRolesFromRowData(u: {
+  role?: string | null;
+  rolesJson?: string | null;
+}): AppRole[] {
+  const fallback =
+    ((u.role ?? "pegawai").trim().toLowerCase() as AppRole) || "pegawai";
+  if (!u.rolesJson) return [fallback];
+  try {
+    const parsed = JSON.parse(u.rolesJson);
+    if (Array.isArray(parsed)) {
+      const valid = parsed
+        .map((r) => String(r).trim().toLowerCase())
+        .filter((r): r is AppRole =>
+          (APP_ROLES as readonly string[]).includes(r)
+        );
+      if (valid.length > 0) return Array.from(new Set(valid));
+    }
+  } catch {
+    // Abaikan format rolesJson tidak valid
+  }
+  return [fallback];
 }
 
 function buildHierarchicalFolders(items: FolderItem[]): FolderOption[] {
@@ -224,16 +324,147 @@ function buildHierarchicalFolders(items: FolderItem[]): FolderOption[] {
   return result;
 }
 
-function getDrivePreviewUrl(driveFileId: string): string {
-  return `https://drive.google.com/file/d/${encodeURIComponent(driveFileId)}/preview`;
+function getDriveDocPreviewHref(doc: DocumentItem): string | null {
+  if (doc.googleDriveFileId && doc.googleDriveFileId.trim()) {
+    return `https://drive.google.com/file/d/${encodeURIComponent(doc.googleDriveFileId.trim())}/preview`;
+  }
+  if (doc.googleDriveViewLink && doc.googleDriveViewLink.trim()) {
+    return doc.googleDriveViewLink.trim();
+  }
+  return null;
+}
+
+function getDriveDocFolderHref(
+  doc: DocumentItem,
+  folderMap: Map<string, FolderItem>
+): string | null {
+  const folder = folderMap.get(doc.folderId);
+  return getDriveFolderUrl(folder?.googleDriveFolderId);
 }
 
 function getDriveFolderUrl(
   driveFolderId: string | null | undefined
 ): string | null {
-  if (!driveFolderId) return null;
-  return `https://drive.google.com/drive/folders/${encodeURIComponent(driveFolderId)}`;
+  if (!driveFolderId || !driveFolderId.trim()) return null;
+  return `https://drive.google.com/drive/folders/${encodeURIComponent(driveFolderId.trim())}`;
 }
+
+function getLkeShortcutPreviewHref(doc: DocumentItem): string | null {
+  if (doc.googleDriveShortcutId && doc.googleDriveShortcutId.trim()) {
+    return `https://drive.google.com/file/d/${encodeURIComponent(doc.googleDriveShortcutId.trim())}/preview`;
+  }
+  return getDriveDocPreviewHref(doc);
+}
+
+function formatCompactFolderPath(path: string): string {
+  if (!path) return "";
+  return path
+    .replace(/^Project Bank Data\s*\/\s*MASTER DATA\s*\/\s*/i, "")
+    .replace(/^Project Bank Data\s*\/\s*/i, "")
+    .replace(/^MASTER DATA\s*\/\s*/i, "");
+}
+
+function resolveSourceMasterDocument(
+  doc: DocumentItem,
+  rawDocById?: Map<string, DocumentItem>,
+  allDocs?: DocumentItem[],
+  folderMap?: Map<string, FolderItem>
+): DocumentItem {
+  if (doc.targetDocumentId && rawDocById?.has(doc.targetDocumentId)) {
+    return rawDocById.get(doc.targetDocumentId)!;
+  }
+  const currentFolder = folderMap?.get(doc.folderId);
+  const inPenilaian =
+    (currentFolder?.category ?? "").trim().toLowerCase() === "penilaian" ||
+    Boolean(doc.isShortcut);
+  if (inPenilaian && doc.googleDriveFileId && allDocs) {
+    const candidate = allDocs.find(
+      (d) =>
+        d.id !== doc.id &&
+        d.googleDriveFileId === doc.googleDriveFileId &&
+        (folderMap?.get(d.folderId)?.category ?? "").trim().toLowerCase() !==
+          "penilaian"
+    );
+    if (candidate) return candidate;
+  }
+  return doc;
+}
+
+function getActualMasterDataFolderPath(
+  doc: DocumentItem,
+  folderPathById: Map<string, string>,
+  folderById: Map<string, FolderItem>,
+  rawDocById?: Map<string, DocumentItem>,
+  allDocs?: DocumentItem[]
+): string {
+  const sourceDoc = resolveSourceMasterDocument(
+    doc,
+    rawDocById,
+    allDocs,
+    folderById
+  );
+  const rawPath =
+    folderPathById.get(sourceDoc.folderId) ??
+    folderById.get(sourceDoc.folderId)?.name ??
+    sourceDoc.folderId;
+  return formatCompactFolderPath(rawPath);
+}
+
+function getDocumentTimkerBadge(
+  doc: DocumentItem,
+  actualFolderPath: string,
+  folderMap: Map<string, FolderItem>,
+  rawDocById?: Map<string, DocumentItem>,
+  allDocs?: DocumentItem[]
+): string | null {
+  const sourceDoc = resolveSourceMasterDocument(
+    doc,
+    rawDocById,
+    allDocs,
+    folderMap
+  );
+  if (sourceDoc.timkerCode && sourceDoc.timkerCode.trim()) {
+    const m = sourceDoc.timkerCode.match(/timker\s*([1-6])/i);
+    if (m) return `Timker ${m[1]}`;
+  }
+  const fromPath = extractTimkerKeyFromText(actualFolderPath);
+  if (fromPath) {
+    const m = fromPath.match(/timker\s*([1-6])/i);
+    if (m) return `Timker ${m[1]}`;
+  }
+  const folder = folderMap.get(sourceDoc.folderId);
+  const fromFolder = extractTimkerKeyFromText(folder?.name);
+  if (fromFolder) {
+    const m = fromFolder.match(/timker\s*([1-6])/i);
+    if (m) return `Timker ${m[1]}`;
+  }
+  const fromLabel = extractTimkerKeyFromText(sourceDoc.createdByLabel);
+  if (fromLabel) {
+    const m = fromLabel.match(/timker\s*([1-6])/i);
+    if (m) return `Timker ${m[1]}`;
+  }
+  return null;
+}
+
+function getLkeShortcutFolderHref(
+  doc: DocumentItem,
+  selectedFolder: FolderItem | null | undefined,
+  folderMap: Map<string, FolderItem>
+): string | null {
+  if (selectedFolder?.googleDriveFolderId) {
+    return getDriveFolderUrl(selectedFolder.googleDriveFolderId);
+  }
+  if (doc.assessmentId) {
+    const assessFolder = Array.from(folderMap.values()).find(
+      (f) => f.id === doc.assessmentId || f.parentId === doc.assessmentId
+    );
+    if (assessFolder?.googleDriveFolderId) {
+      return getDriveFolderUrl(assessFolder.googleDriveFolderId);
+    }
+  }
+  return getDriveDocFolderHref(doc, folderMap);
+}
+
 
 function CascadingFolderSelect({
   folders,
@@ -534,17 +765,6 @@ export function BankDataDashboard({
   initialAuditLogs,
   onSignOut,
 }: DashboardProps) {
-  const effectiveRole: UserRole =
-    currentUser.activeRole ?? currentUser.role ?? "pegawai";
-  const userRolesList: AppRole[] =
-    currentUser.roles && currentUser.roles.length > 0
-      ? currentUser.roles
-      : [effectiveRole];
-
-  const [activeTab, setActiveTab] = useState<ActiveTab>("documents");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [logoMissing, setLogoMissing] = useState(false);
-
   const [folders, setFolders] = useState<FolderItem[]>(initialFolders);
   const [documents, setDocuments] = useState<DocumentItem[]>(initialDocuments);
   const [folderLinksState, setFolderLinksState] =
@@ -556,6 +776,110 @@ export function BankDataDashboard({
   const [shares, setShares] = useState<ExternalShareItem[]>(initialShares);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(initialAuditLogs);
 
+  useEffect(() => {
+    setFolders(initialFolders);
+  }, [initialFolders]);
+
+  useEffect(() => {
+    setDocuments(initialDocuments);
+  }, [initialDocuments]);
+
+  useEffect(() => {
+    setFolderLinksState(initialFolderLinks);
+  }, [initialFolderLinks]);
+
+  useEffect(() => {
+    setUsers(initialUsers);
+  }, [initialUsers]);
+
+  const matchedSelfWhitelist = useMemo(
+    () =>
+      users.find(
+        (u) =>
+          u.email.trim().toLowerCase() === currentUser.email.trim().toLowerCase()
+      ) ?? null,
+    [users, currentUser.email]
+  );
+
+  const userRolesList = useMemo<AppRole[]>(() => {
+    const baseRoles: AppRole[] =
+      currentUser.roles && currentUser.roles.length > 0
+        ? currentUser.roles
+        : [currentUser.activeRole ?? currentUser.role ?? "pegawai"];
+
+    const wlRoles = matchedSelfWhitelist
+      ? parseRolesFromRowData(matchedSelfWhitelist)
+      : [];
+
+    const merged = Array.from(
+      new Set<AppRole>([
+        ...(currentUser.activeRole ? [currentUser.activeRole] : []),
+        ...baseRoles,
+        ...wlRoles,
+      ])
+    );
+    return merged.length > 0 ? merged : ["pegawai"];
+  }, [
+    currentUser.roles,
+    currentUser.activeRole,
+    currentUser.role,
+    matchedSelfWhitelist,
+  ]);
+
+  const effectiveRole: UserRole = useMemo(() => {
+    if (
+      currentUser.activeRole &&
+      userRolesList.includes(currentUser.activeRole)
+    ) {
+      return currentUser.activeRole;
+    }
+    if (matchedSelfWhitelist?.role) {
+      const wlPrimary = matchedSelfWhitelist.role.trim().toLowerCase() as AppRole;
+      if (userRolesList.includes(wlPrimary)) return wlPrimary;
+    }
+    return userRolesList[0] ?? currentUser.role ?? "pegawai";
+  }, [
+    currentUser.activeRole,
+    currentUser.role,
+    userRolesList,
+    matchedSelfWhitelist,
+  ]);
+
+  const currentUserTimker = useMemo(
+    () =>
+      normalizeTimker(matchedSelfWhitelist?.timker) ??
+      normalizeTimker(currentUser.timker),
+    [matchedSelfWhitelist?.timker, currentUser.timker]
+  );
+
+  const currentUserCrossTeam = useMemo(() => {
+    const whitelistCross =
+      typeof matchedSelfWhitelist?.effectiveCrossTeamAccess === "boolean"
+        ? matchedSelfWhitelist.effectiveCrossTeamAccess
+        : typeof matchedSelfWhitelist?.crossTeamAccess === "boolean"
+          ? matchedSelfWhitelist.crossTeamAccess
+          : matchedSelfWhitelist?.crossTeamAccess === 1;
+
+    return canAccessAllTimkers({
+      roles: userRolesList,
+      activeRole: effectiveRole,
+      crossTeamAccess: Boolean(currentUser.crossTeamAccess) || whitelistCross,
+    });
+  }, [
+    userRolesList,
+    effectiveRole,
+    currentUser.crossTeamAccess,
+    matchedSelfWhitelist,
+  ]);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>(
+    currentUser.activeRole === "auditor" || currentUser.role === "auditor"
+      ? "assessments"
+      : "documents"
+  );
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [logoMissing, setLogoMissing] = useState(false);
+
   const [evaluatorAlerts, setEvaluatorAlerts] = useState<EvaluatorAlertItem[]>(
     []
   );
@@ -563,11 +887,14 @@ export function BankDataDashboard({
   const [showVerificationBellPanel, setShowVerificationBellPanel] =
     useState(false);
 
+  const [reviewingDocId, setReviewingDocId] = useState<string | null>(null);
+  const [reviewModalNotes, setReviewModalNotes] = useState<string>("");
+
   const [busyAction, setBusyAction] = useState(false);
   const [notices, setNotices] = useState<OperationNotice[]>([]);
-  const [expandedLinkDocId, setExpandedLinkDocId] = useState<string | null>(
-    null
-  );
+  const [expandedExplorerLinkDocId, setExpandedExplorerLinkDocId] = useState<
+    string | null
+  >(null);
 
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [bulkLinkingDocs, setBulkLinkingDocs] = useState<DocumentItem[]>([]);
@@ -606,15 +933,26 @@ export function BankDataDashboard({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const uploadSectionRef = useRef<HTMLElement | null>(null);
   const folderManageSectionRef = useRef<HTMLElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeFolders = useMemo(
+    () => folders.filter((f) => f.isArchived !== 1),
+    [folders]
+  );
+
+  const archivedFoldersList = useMemo(
+    () => folders.filter((f) => f.isArchived === 1),
+    [folders]
+  );
 
   const hierarchicalFolders = useMemo(
-    () => buildHierarchicalFolders(folders),
-    [folders]
+    () => buildHierarchicalFolders(activeFolders),
+    [activeFolders]
   );
 
   const penilaianBranchIds = useMemo(() => {
     const blocked = new Set<string>();
-    for (const f of folders) {
+    for (const f of activeFolders) {
       const cat = (f.category ?? "").trim().toLowerCase();
       const name = (f.name ?? "").trim().toLowerCase();
       if (cat === "penilaian" || name === "penilaian") {
@@ -624,7 +962,7 @@ export function BankDataDashboard({
     let changed = true;
     while (changed) {
       changed = false;
-      for (const f of folders) {
+      for (const f of activeFolders) {
         if (!blocked.has(f.id) && f.parentId && blocked.has(f.parentId)) {
           blocked.add(f.id);
           changed = true;
@@ -635,8 +973,8 @@ export function BankDataDashboard({
   }, [folders]);
 
   const uploadableFolders = useMemo(
-    () => folders.filter((f) => !penilaianBranchIds.has(f.id)),
-    [folders, penilaianBranchIds]
+    () => activeFolders.filter((f) => !penilaianBranchIds.has(f.id)),
+    [activeFolders, penilaianBranchIds]
   );
 
   const hierarchicalUploadFolders = useMemo(
@@ -646,7 +984,7 @@ export function BankDataDashboard({
 
   const penilaianTargetFolders = useMemo(
     () =>
-      folders.filter((f) => {
+      activeFolders.filter((f) => {
         if (!penilaianBranchIds.has(f.id)) return false;
         const isRootPenilaian =
           (f.name ?? "").trim().toLowerCase() === "penilaian";
@@ -668,14 +1006,20 @@ export function BankDataDashboard({
     "master_data"
   );
 
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [preUploadUrl, setPreUploadUrl] = useState<string | null>(null);
-  const [preUploadText, setPreUploadText] = useState<string | null>(null);
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploadFolderId, setUploadFolderId] = useState<string>("");
   const [uploadTitle, setUploadTitle] = useState("");
-  const [uploadCreatedByLabel, setUploadCreatedByLabel] = useState("");
+  const [uploadCreatedByLabel, setUploadCreatedByLabel] = useState(
+    currentUserTimker ?? ""
+  );
+  const [replaceTargetDocId, setReplaceTargetDocId] = useState<string>("");
+  const [selectedVerifierEmails, setSelectedVerifierEmails] = useState<string[]>(
+    []
+  );
 
-  const [previewDoc, setPreviewDoc] = useState<DocumentItem | null>(null);
+  useEffect(() => {
+    setUploadCreatedByLabel(currentUserTimker ?? "");
+  }, [currentUserTimker]);
 
   const [linkingDoc, setLinkingDoc] = useState<DocumentItem | null>(null);
   const [linkTargetFolderId, setLinkTargetFolderId] = useState<string>("");
@@ -686,9 +1030,29 @@ export function BankDataDashboard({
     () => new Set()
   );
 
+  useEffect(() => {
+    setSelectedTimkerId("");
+    setExplorerFolderId("");
+    setExpandedFolderIds(new Set());
+    setExpandedExplorerLinkDocId(null);
+  }, [currentUserTimker, matchedSelfWhitelist?.timker, currentUser.timker]);
+
+  const [activePenilaianSubfolder, setActivePenilaianSubfolder] = useState<
+    string | null
+  >(null);
+  const [selectedPenilaianNodeId, setSelectedPenilaianNodeId] =
+    useState<string>("");
+  const [expandedPenilaianFolderIds, setExpandedPenilaianFolderIds] = useState<
+    Set<string>
+  >(() => new Set());
+
   const [selectedDocForLink, setSelectedDocForLink] = useState(
     initialDocuments[0]?.id ?? ""
   );
+  const [lkeKategoriFilter, setLkeKategoriFilter] = useState<string>("");
+  const [lkeKomponenFilter, setLkeKomponenFilter] = useState<string>("");
+  const [lkeSubKomponenFilter, setLkeSubKomponenFilter] = useState<string>("");
+  const [lkeSearchQuery, setLkeSearchQuery] = useState<string>("");
   const [selectedAssessmentIds, setSelectedAssessmentIds] = useState<string[]>(
     []
   );
@@ -713,59 +1077,94 @@ export function BankDataDashboard({
   const [userEmail, setUserEmail] = useState("");
   const [userName, setUserName] = useState("");
   const [userRoles, setUserRoles] = useState<AppRole[]>(["pegawai"]);
+  const [userTimker, setUserTimker] = useState<string>("Timker 1");
+  const [userCrossTeamAccess, setUserCrossTeamAccess] = useState<boolean>(false);
   const [userActive, setUserActive] = useState(true);
 
   const roleLower = (effectiveRole ?? "").toLowerCase();
-  const isAdmin = roleLower === "admin";
-  const isKatim = roleLower === "katim";
-  const isArsiparis = roleLower === "arsiparis";
-  const isVerifikator = roleLower === "verifikator";
+  const isAdmin =
+    roleLower === "admin" || userRolesList.includes("admin");
+  const isKatim =
+    roleLower === "katim" || userRolesList.includes("katim");
+  const isArsiparis =
+    roleLower === "arsiparis" || userRolesList.includes("arsiparis");
+  const isVerifikator =
+    roleLower === "verifikator" || userRolesList.includes("verifikator");
+  const isAuditor =
+    roleLower === "auditor" || userRolesList.includes("auditor");
   const isEvaluatorRole =
     isAdmin ||
     isKatim ||
     isVerifikator ||
-    roleLower === "auditor" ||
+    isAuditor ||
     roleLower.includes("penilai");
 
-  const canViewVerificationBell = isAdmin || isKatim || isVerifikator;
-  const canViewEvaluatorNotif = isEvaluatorRole;
+  const canPreviewDoc = true;
+
+  const canViewPenilaianDriveShortcut =
+    isAdmin ||
+    isKatim ||
+    isAuditor ||
+    roleLower.includes("penilai") ||
+    currentUserCrossTeam;
+
+  const canViewVerificationBell =
+    isAdmin || isKatim || isVerifikator;
+  const canViewEvaluatorNotif = isEvaluatorRole || currentUserCrossTeam;
   const canViewAssessmentMenu =
-    isAdmin || isKatim || roleLower === "auditor" || roleLower.includes("penilai");
+    isAdmin ||
+    isKatim ||
+    isAuditor ||
+    isArsiparis ||
+    isVerifikator ||
+    roleLower === "pegawai" ||
+    roleLower.includes("penilai") ||
+    currentUserCrossTeam;
 
   const canViewLockedFolders =
-    isAdmin || isKatim || isArsiparis || roleLower === "auditor";
+    isAdmin ||
+    isKatim ||
+    isAuditor ||
+    isArsiparis ||
+    currentUserCrossTeam;
+  const canViewArchived = isAdmin || isKatim;
+  const canPermanentDelete = isAdmin;
   const canManageFolders =
-    isAdmin || isArsiparis || hasPermission(effectiveRole, "manage_folders");
+    isAdmin ||
+    isArsiparis ||
+    userRolesList.some((r) => hasPermission(r, "manage_folders"));
   const canUploadDoc =
     isAdmin ||
     isKatim ||
     isArsiparis ||
     roleLower === "pegawai" ||
-    hasPermission(effectiveRole, "upload_document");
+    userRolesList.some((r) => hasPermission(r, "upload_document"));
   const canVerifyDoc =
     isAdmin ||
     isKatim ||
     isVerifikator ||
-    hasPermission(effectiveRole, "verify_document");
+    userRolesList.some((r) => hasPermission(r, "verify_document"));
+  const isAuditorOnlyActive = effectiveRole === "auditor" && !isAdmin;
   const canManageAssessments =
-    isAdmin ||
-    isKatim ||
-    isArsiparis ||
-    roleLower === "auditor" ||
-    hasPermission(effectiveRole, "manage_assessments");
+    !isAuditorOnlyActive &&
+    (isAdmin ||
+      isKatim ||
+      isArsiparis ||
+      userRolesList.some((r) => hasPermission(r, "manage_assessments")));
   const canLinkAssessment =
-    isAdmin ||
-    isKatim ||
-    isArsiparis ||
-    isVerifikator ||
-    roleLower === "pegawai" ||
-    hasPermission(effectiveRole, "link_assessment");
+    !isAuditorOnlyActive &&
+    (isAdmin ||
+      isKatim ||
+      isArsiparis ||
+      isVerifikator ||
+      roleLower === "pegawai" ||
+      userRolesList.some((r) => hasPermission(r, "link_assessment")));
   const canManageShares =
-    isAdmin || hasPermission(effectiveRole, "manage_shares");
+    isAdmin || userRolesList.some((r) => hasPermission(r, "manage_shares"));
   const canManageUsers =
-    isAdmin || hasPermission(effectiveRole, "manage_users");
+    isAdmin || userRolesList.some((r) => hasPermission(r, "manage_users"));
   const canViewAuditLogs =
-    isAdmin || hasPermission(effectiveRole, "view_audit_logs");
+    isAdmin || userRolesList.some((r) => hasPermission(r, "view_audit_logs"));
 
   const folderById = useMemo(() => {
     const map = new Map<string, FolderItem>();
@@ -778,18 +1177,6 @@ export function BankDataDashboard({
     for (const f of hierarchicalFolders) map.set(f.id, f.pathLabel);
     return map;
   }, [hierarchicalFolders]);
-
-  const assessmentById = useMemo(() => {
-    const map = new Map<string, AssessmentItem>();
-    for (const a of assessments) map.set(a.id, a);
-    return map;
-  }, [assessments]);
-
-  const docById = useMemo(() => {
-    const map = new Map<string, DocumentItem>();
-    for (const d of documents) map.set(d.id, d);
-    return map;
-  }, [documents]);
 
   const collectDescendantFolderIds = useCallback(
     (rootFolderId: string): string[] => {
@@ -809,26 +1196,294 @@ export function BankDataDashboard({
     [folders]
   );
 
+  const allowedTimkerFolderIds = useMemo<Set<string> | null>(() => {
+    if (isAdmin || isAuditor || currentUserCrossTeam) return null;
+    const tkKey = extractTimkerKeyFromText(currentUserTimker);
+    if (!tkKey) return null;
+
+    const matchedRoots = folders.filter((f) => {
+      if (penilaianBranchIds.has(f.id)) return false;
+      const pathStr = hierarchicalFoldersMemoPath.get(f.id) ?? f.name;
+      return (
+        extractTimkerKeyFromText(f.name) === tkKey ||
+        extractTimkerKeyFromText(pathStr) === tkKey
+      );
+    });
+
+    const allowed = new Set<string>();
+    for (const root of matchedRoots) {
+      for (const id of collectDescendantFolderIds(root.id)) {
+        allowed.add(id);
+      }
+    }
+    return allowed;
+  }, [
+    isAdmin,
+    isAuditor,
+    currentUserCrossTeam,
+    currentUserTimker,
+    folders,
+    penilaianBranchIds,
+    hierarchicalFoldersMemoPath,
+    collectDescendantFolderIds,
+  ]);
+
+  const penilaianRootDriveUrl = useMemo<string | null>(() => {
+    const penilaianRoot = folders.find(
+      (f) =>
+        (f.name ?? "").trim().toLowerCase() === "penilaian" &&
+        f.googleDriveFolderId?.trim()
+    );
+    if (penilaianRoot) {
+      return getDriveFolderUrl(penilaianRoot.googleDriveFolderId);
+    }
+    const firstPenilaianWithId = folders.find(
+      (f) =>
+        penilaianBranchIds.has(f.id) && f.googleDriveFolderId?.trim()
+    );
+    return getDriveFolderUrl(firstPenilaianWithId?.googleDriveFolderId);
+  }, [folders, penilaianBranchIds]);
+
+  const assessmentById = useMemo(() => {
+    const map = new Map<string, AssessmentItem>();
+    for (const a of assessments) map.set(a.id, a);
+    return map;
+  }, [assessments]);
+
+  const rawDocById = useMemo(() => {
+    const map = new Map<string, DocumentItem>();
+    for (const d of documents) map.set(d.id, d);
+    return map;
+  }, [documents]);
+
+  const resolvedDocuments = useMemo<ResolvedDocumentItem[]>(() => {
+    const baseResolved = documents.map((doc) => {
+      const parent =
+        doc.isShortcut && doc.targetDocumentId
+          ? rawDocById.get(doc.targetDocumentId)
+          : undefined;
+      const effectiveStatus = parent
+        ? parent.verificationStatus
+        : doc.verificationStatus;
+      const effectiveSizeBytes =
+        doc.fileSizeBytes && doc.fileSizeBytes > 0
+          ? doc.fileSizeBytes
+          : (parent?.fileSizeBytes ?? 0);
+      const effectiveNotes = parent
+        ? (parent.verificationNotes ?? doc.verificationNotes)
+        : doc.verificationNotes;
+
+      return {
+        ...doc,
+        effectiveStatus,
+        effectiveSizeBytes,
+        effectiveNotes,
+        isDuplicateCopy: false,
+      };
+    });
+
+    const sigCounts = new Map<string, number>();
+    for (const item of baseResolved) {
+      const displayName = (item.fileName || item.title).trim().toLowerCase();
+      const sig = `${displayName}::${item.effectiveSizeBytes}`;
+      sigCounts.set(sig, (sigCounts.get(sig) ?? 0) + 1);
+    }
+
+    return baseResolved.map((item) => {
+      const displayName = (item.fileName || item.title).trim().toLowerCase();
+      const sig = `${displayName}::${item.effectiveSizeBytes}`;
+      return {
+        ...item,
+        isDuplicateCopy: (sigCounts.get(sig) ?? 0) > 1,
+      };
+    });
+  }, [documents, rawDocById]);
+
+  const docById = useMemo(() => {
+    const map = new Map<string, ResolvedDocumentItem>();
+    for (const d of resolvedDocuments) map.set(d.id, d);
+    return map;
+  }, [resolvedDocuments]);
+
+  const eligibleVerifierUsers = useMemo(() => {
+    return users.filter((u) => {
+      if (u.isActive !== 1) return false;
+      const rList = parseRolesFromRowData(u).map((r) => r.toLowerCase());
+      return rList.some(
+        (r) => r === "pegawai" || r === "katim" || r === "admin"
+      );
+    });
+  }, [users]);
+
+  const detectedTimkerKey = useMemo<string | null>(() => {
+    const folderPath = uploadFolderId
+      ? (hierarchicalFoldersMemoPath.get(uploadFolderId) ??
+        folderById.get(uploadFolderId)?.name ??
+        "")
+      : "";
+    return (
+      extractTimkerKeyFromText(folderPath) ??
+      extractTimkerKeyFromText(uploadCreatedByLabel) ??
+      extractTimkerKeyFromText(currentUserTimker)
+    );
+  }, [
+    uploadFolderId,
+    uploadCreatedByLabel,
+    currentUserTimker,
+    hierarchicalFoldersMemoPath,
+    folderById,
+  ]);
+
+  const autoMatchedVerifiers = useMemo(() => {
+    const katimOrAdmin = eligibleVerifierUsers.filter((u) => {
+      const rList = parseRolesFromRowData(u).map((r) => r.toLowerCase());
+      return rList.includes("katim") || rList.includes("admin");
+    });
+
+    if (detectedTimkerKey) {
+      const matchedByTimker = katimOrAdmin.filter((u) => {
+        const hay = `${u.name} ${u.email} ${u.timker ?? ""}`.toLowerCase();
+        return hay.includes(detectedTimkerKey);
+      });
+      if (matchedByTimker.length > 0) return matchedByTimker;
+    }
+
+    return katimOrAdmin.slice(0, 2);
+  }, [eligibleVerifierUsers, detectedTimkerKey]);
+
+  useEffect(() => {
+    setSelectedVerifierEmails(autoMatchedVerifiers.map((u) => u.email));
+  }, [autoMatchedVerifiers]);
+
+  const visibleDocuments = useMemo<ResolvedDocumentItem[]>(() => {
+    return resolvedDocuments.filter((doc) => {
+      if (doc.isArchived === 1) return false;
+      const docFolder = folderById.get(doc.folderId);
+      if (docFolder?.isArchived === 1) return false;
+      if (isAdmin || isAuditor || currentUserCrossTeam) return true;
+
+      if (allowedTimkerFolderIds && allowedTimkerFolderIds.size > 0) {
+        if (allowedTimkerFolderIds.has(doc.folderId)) return true;
+        const parentFolderId = rawDocById.get(
+          doc.targetDocumentId ?? ""
+        )?.folderId;
+        if (parentFolderId && allowedTimkerFolderIds.has(parentFolderId)) {
+          return true;
+        }
+        const linkedInAllowed = folderLinksState.some(
+          (fl) =>
+            fl.documentId === doc.id &&
+            allowedTimkerFolderIds.has(fl.targetFolderId)
+        );
+        if (linkedInAllowed) return true;
+      }
+
+      const tkKey = extractTimkerKeyFromText(currentUserTimker);
+      const docTimker =
+        doc.timkerCode ||
+        extractTimkerKeyFromText(
+          hierarchicalFoldersMemoPath.get(doc.folderId) ??
+            folderById.get(doc.folderId)?.name ??
+            ""
+        ) ||
+        extractTimkerKeyFromText(doc.createdByLabel);
+
+      if (tkKey && docTimker && tkKey === docTimker) return true;
+
+      if (
+        doc.uploadedBy === currentUser.id ||
+        (doc.uploadedByEmail &&
+          doc.uploadedByEmail.toLowerCase() === currentUser.email.toLowerCase())
+      ) {
+        return true;
+      }
+
+      return false;
+    });
+  }, [
+    resolvedDocuments,
+    isAdmin,
+    isAuditor,
+    currentUserCrossTeam,
+    allowedTimkerFolderIds,
+    rawDocById,
+    folderLinksState,
+    currentUserTimker,
+    hierarchicalFoldersMemoPath,
+    folderById,
+    currentUser.id,
+    currentUser.email,
+  ]);
+
+  const sortedDocuments = useMemo<ResolvedDocumentItem[]>(() => {
+    return [...visibleDocuments].sort((a, b) => {
+      const aPending = isPendingVerificationStatus(a.effectiveStatus) ? 0 : 1;
+      const bPending = isPendingVerificationStatus(b.effectiveStatus) ? 0 : 1;
+      if (aPending !== bPending) return aPending - bPending;
+      return (
+        new Date(b.createdAt || 0).getTime() -
+        new Date(a.createdAt || 0).getTime()
+      );
+    });
+  }, [visibleDocuments]);
+
+  const scopedVerificationDocuments = useMemo<ResolvedDocumentItem[]>(() => {
+    return sortedDocuments;
+  }, [sortedDocuments]);
+
+  const canUserVerifySpecificDoc = useCallback(
+    (doc: DocumentItem): boolean => {
+      if (isAdmin || isKatim || isVerifikator || canVerifyDoc) return true;
+      return false;
+    },
+    [isAdmin, isKatim, isVerifikator, canVerifyDoc]
+  );
+
   const pendingUploadVerificationDocs = useMemo(
     () =>
-      documents.filter(
-        (d) =>
-          (d.verificationStatus ?? "").toLowerCase() === "menunggu" ||
-          (d.verificationStatus ?? "").toLowerCase() === "pending"
+      scopedVerificationDocuments.filter((d) =>
+        isPendingVerificationStatus(d.effectiveStatus)
       ),
-    [documents]
+    [scopedVerificationDocuments]
   );
 
   const pendingDeleteVerificationDocs = useMemo(
-    () => documents.filter((d) => Boolean(d.deleteRequested)),
-    [documents]
+    () =>
+      scopedVerificationDocuments.filter((d) => Boolean(d.deleteRequested)),
+    [scopedVerificationDocuments]
   );
 
   const totalPendingVerificationCount =
     pendingUploadVerificationDocs.length + pendingDeleteVerificationDocs.length;
 
+  const activeReviewDoc = useMemo<ResolvedDocumentItem | null>(
+    () => (reviewingDocId ? (docById.get(reviewingDocId) ?? null) : null),
+    [reviewingDocId, docById]
+  );
+
+  const openVerificationModalForDoc = useCallback(
+    (doc: DocumentItem) => {
+      setShowVerificationBellPanel(false);
+      setReviewingDocId(doc.id);
+      setReviewModalNotes(verifyNotesMap[doc.id] ?? doc.verificationNotes ?? "");
+    },
+    [verifyNotesMap]
+  );
+
   const handleToggleExpandFolder = useCallback((folderId: string) => {
     setExpandedFolderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) {
+        next.delete(folderId);
+      } else {
+        next.add(folderId);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleExpandPenilaianFolder = useCallback((folderId: string) => {
+    setExpandedPenilaianFolderIds((prev) => {
       const next = new Set(prev);
       if (next.has(folderId)) {
         next.delete(folderId);
@@ -903,6 +1558,60 @@ export function BankDataDashboard({
     ]
   );
 
+  const notifyUploaderOnVerificationChange = useCallback(
+    async (
+      doc: DocumentItem,
+      status: "revision" | "rejected",
+      notes: string
+    ) => {
+      const recipientEmail = doc.uploadedByEmail || null;
+      const recipientUserId = doc.uploadedBy || null;
+      const docName = doc.fileName || doc.title;
+      const isRev = status === "revision";
+
+      pushNotice(
+        "error",
+        isRev
+          ? `Notifikasi Revisi: ${docName}`
+          : `Notifikasi Penolakan: ${docName}`,
+        `Dikirim ke pengunggah (${recipientEmail || recipientUserId || "akun terkait"}): ${
+          notes.trim() ||
+          (isRev
+            ? "Dokumen perlu diperbaiki sesuai catatan verifikator."
+            : "Dokumen ditolak oleh verifikator.")
+        }`,
+        "general",
+        8000
+      );
+
+      if (!recipientEmail && !recipientUserId) return;
+
+      try {
+        await fetch("/api/notifications", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            recipientUserId,
+            recipientEmail,
+            type: isRev ? "DOC_REVISION" : "DOC_REJECTED",
+            title: isRev
+              ? `Dokumen Perlu Revisi: ${docName}`
+              : `Dokumen Ditolak: ${docName}`,
+            message:
+              notes.trim() ||
+              (isRev
+                ? "Dokumen memerlukan perbaikan sesuai catatan verifikator."
+                : "Dokumen ditolak oleh verifikator."),
+            documentId: doc.id,
+          }),
+        }).catch(() => null);
+      } catch {
+        // Abaikan jika endpoint notifikasi belum tersedia
+      }
+    },
+    [pushNotice]
+  );
+
   function getLinkedTargetsForDoc(docId: string): string[] {
     const folderNames = folderLinksState
       .filter((fl) => fl.documentId === docId)
@@ -930,35 +1639,55 @@ export function BankDataDashboard({
     }
   }, [uploadableFolders, uploadFolderId]);
 
-  useEffect(() => {
-    return () => {
-      if (preUploadUrl) URL.revokeObjectURL(preUploadUrl);
-    };
-  }, [preUploadUrl]);
+  const replaceableDocs = useMemo(
+    () =>
+      documents.filter((d) => {
+        if (d.isArchived === 1) return false;
+        const st = normalizeStatusCode(d.verificationStatus);
+        return st === "revision" || st === "rejected";
+      }),
+    [documents]
+  );
 
-  function handleSelectUploadFile(file: File | null) {
-    if (preUploadUrl) {
-      URL.revokeObjectURL(preUploadUrl);
-      setPreUploadUrl(null);
+  function handleSelectUploadFiles(filesList: FileList | null) {
+    if (!filesList || filesList.length === 0) {
+      setUploadFiles([]);
+      return;
     }
-    setPreUploadText(null);
-    setUploadFile(file);
+    const incoming = Array.from(filesList);
+    setUploadFiles((prev) => {
+      const merged = [...prev];
+      for (const f of incoming) {
+        const dup = merged.some(
+          (m) =>
+            m.name === f.name &&
+            m.size === f.size &&
+            m.lastModified === f.lastModified
+        );
+        if (!dup) merged.push(f);
+      }
+      return merged;
+    });
+  }
 
-    if (!file) return;
-
-    if (file.type.startsWith("image/") || file.type === "application/pdf") {
-      setPreUploadUrl(URL.createObjectURL(file));
-    } else if (
-      file.type.startsWith("text/") ||
-      /\.(txt|csv|md|json|log)$/i.test(file.name)
-    ) {
-      file
-        .slice(0, 12000)
-        .text()
-        .then((txt) => setPreUploadText(txt))
-        .catch(() => setPreUploadText(null));
+  function handleRemoveUploadFileAt(index: number) {
+    setUploadFiles((prev) => prev.filter((_, idx) => idx !== index));
+    if (uploadFiles.length <= 1 && fileInputRef.current) {
+      fileInputRef.current.value = "";
     }
   }
+
+  function handleClearUploadFiles() {
+    setUploadFiles([]);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }
+
+  const oversizedUploadFiles = useMemo(
+    () => uploadFiles.filter((f) => f.size > RECOMMENDED_SAFE_UPLOAD_BYTES),
+    [uploadFiles]
+  );
 
   async function refreshDocumentsList() {
     const res = await fetch("/api/documents", { cache: "no-store" });
@@ -975,9 +1704,92 @@ export function BankDataDashboard({
     if (res.status === 404) return;
     if (res.ok) {
       const data = await res.json().catch(() => ({}));
-      if (Array.isArray(data.links)) {
-        setFolderLinksState(data.links);
+      const list = Array.isArray(data.folderLinks)
+        ? data.folderLinks
+        : Array.isArray(data.links)
+          ? data.links
+          : null;
+      if (list) {
+        setFolderLinksState(list);
       }
+    }
+  }
+
+  async function refreshUsersList() {
+    try {
+      const res = await fetch("/api/users", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (Array.isArray(data.users)) {
+          setUsers(data.users);
+        }
+      }
+    } catch {
+      // Abaikan kegagalan refresh whitelist
+    }
+  }
+
+  async function handleRefreshPenilaianFromDrive() {
+    if (busyAction) return;
+    setBusyAction(true);
+    try {
+      const syncPenilaian = await fetch("/api/folders/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category: "penilaian",
+          includeFiles: true,
+          includeShortcuts: true,
+        }),
+      }).catch(() => null);
+
+      const syncMaster = await fetch("/api/folders/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category: "master_data",
+          includeFiles: true,
+          includeShortcuts: true,
+        }),
+      }).catch(() => null);
+
+      let latestFolders: FolderItem[] | null = null;
+      let latestDocs: DocumentItem[] | null = null;
+      let latestLinks: FolderLinkItem[] | null = null;
+
+      for (const resp of [syncPenilaian, syncMaster]) {
+        if (resp && resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          if (Array.isArray(data.folders)) latestFolders = data.folders;
+          if (Array.isArray(data.documents)) latestDocs = data.documents;
+          if (Array.isArray(data.folderLinks)) latestLinks = data.folderLinks;
+        }
+      }
+
+      if (latestFolders) setFolders(latestFolders);
+      if (latestDocs) {
+        setDocuments(latestDocs);
+      } else {
+        await refreshDocumentsList();
+      }
+      if (latestLinks) {
+        setFolderLinksState(latestLinks);
+      } else {
+        await refreshFolderLinksList();
+      }
+
+      pushNotice(
+        "success",
+        "Sinkronisasi GDrive Selesai",
+        "Struktur folder, subfolder, file, dan tautan/shortcut diselaraskan dengan Google Drive.",
+        "sync"
+      );
+      await refreshAuditLogs();
+    } catch {
+      await refreshFolderLinksList();
+      await refreshDocumentsList();
+    } finally {
+      setBusyAction(false);
     }
   }
 
@@ -997,6 +1809,15 @@ export function BankDataDashboard({
   }
 
   function openLinkFolderModal(doc: DocumentItem) {
+    if (!isApprovedDocumentStatus(doc.verificationStatus)) {
+      pushNotice(
+        "error",
+        "Dokumen Belum Disetujui",
+        "Hanya dokumen yang sudah terverifikasi (VERIFIED) yang dapat ditautkan ke folder penilaian.",
+        "link"
+      );
+      return;
+    }
     setLinkingDoc(doc);
     setLinkTargetFolderId(penilaianTargetFolders[0]?.id ?? "");
   }
@@ -1072,6 +1893,7 @@ export function BankDataDashboard({
 
         setFolderLinkSourceId("");
         setFolderLinkTargetId("");
+        await refreshFolderLinksList();
         pushNotice(
           "success",
           "Shortcut Folder Dibuat",
@@ -1100,14 +1922,17 @@ export function BankDataDashboard({
     );
 
     const docsInSourceFolder = documents.filter(
-      (d) => d.isArchived !== 1 && allowedFolderIds.has(d.folderId)
+      (d) =>
+        d.isArchived !== 1 &&
+        allowedFolderIds.has(d.folderId) &&
+        isApprovedDocumentStatus(d.verificationStatus)
     );
 
     if (docsInSourceFolder.length === 0) {
       pushNotice(
         "error",
-        "Folder Kosong",
-        "Tidak ditemukan dokumen aktif di folder sumber yang dipilih.",
+        "Tidak Ada Dokumen Terverifikasi",
+        "Hanya dokumen berstatus VERIFIED yang dapat ditautkan ke penilaian.",
         "link"
       );
       return;
@@ -1162,7 +1987,7 @@ export function BankDataDashboard({
         "success",
         "Penautan Isi Folder Berhasil",
         data.message ||
-          `${docsInSourceFolder.length} dokumen dari "${sourcePath}" berhasil ditautkan ke "${targetPath}".`,
+          `${docsInSourceFolder.length} dokumen terverifikasi dari "${sourcePath}" berhasil ditautkan ke "${targetPath}".`,
         "link"
       );
       await refreshAuditLogs();
@@ -1241,6 +2066,8 @@ export function BankDataDashboard({
         body: JSON.stringify({
           rootDriveFolderId: syncRootDriveId.trim() || null,
           category: syncCategory,
+          includeFiles: true,
+          includeShortcuts: true,
         }),
       });
       const data = await res.json();
@@ -1260,7 +2087,11 @@ export function BankDataDashboard({
         } else {
           await refreshDocumentsList();
         }
-        await refreshFolderLinksList();
+        if (Array.isArray(data.folderLinks)) {
+          setFolderLinksState(data.folderLinks);
+        } else {
+          await refreshFolderLinksList();
+        }
         pushNotice(
           "success",
           "Sinkronisasi Drive Berhasil",
@@ -1327,63 +2158,141 @@ export function BankDataDashboard({
 
   async function handleUploadDocument(e: React.FormEvent) {
     e.preventDefault();
-    if (!uploadFile || !uploadFolderId) {
+    if (uploadFiles.length === 0 || !uploadFolderId) {
       pushNotice(
         "error",
         "Upload Dokumen Gagal",
-        "Pilih folder/subfolder TIMKER (MASTER DATA) serta berkas terlebih dahulu.",
+        "Pilih folder/subfolder TIMKER (MASTER DATA) serta minimal satu berkas terlebih dahulu.",
         "upload"
       );
       return;
     }
 
     setBusyAction(true);
-    const uploadedFileName = uploadFile.name;
+    const queue = [...uploadFiles];
+    const successNames: string[] = [];
+    const failedItems: Array<{ name: string; reason: string }> = [];
+    const createdDocs: DocumentItem[] = [];
 
     try {
-      const formData = new FormData();
-      formData.append("file", uploadFile);
-      formData.append("folderId", uploadFolderId);
-      if (uploadTitle.trim()) formData.append("title", uploadTitle.trim());
-      if (uploadCreatedByLabel.trim()) {
-        formData.append("createdByLabel", uploadCreatedByLabel.trim());
+      if (replaceTargetDocId) {
+        await fetch(
+          `/api/documents/${encodeURIComponent(replaceTargetDocId)}?confirmLinked=1&verifyDelete=1`,
+          { method: "DELETE" }
+        ).catch(() => null);
+        setDocuments((prev) =>
+          prev.filter((d) => d.id !== replaceTargetDocId)
+        );
       }
 
-      const res = await fetch("/api/documents/upload", {
-        method: "POST",
-        body: formData,
-      });
-      const data = await res.json();
+      for (let i = 0; i < queue.length; i++) {
+        const file = queue[i];
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("folderId", uploadFolderId);
 
-      if (!res.ok) {
-        pushNotice(
-          "error",
-          "Upload Dokumen Gagal",
-          data.error || "Gagal mengunggah dokumen.",
-          "upload"
-        );
-      } else {
-        const createdDoc: DocumentItem = data.document;
-        setDocuments((prev) => [createdDoc, ...prev]);
-        if (!selectedDocForLink) setSelectedDocForLink(createdDoc.id);
-        handleSelectUploadFile(null);
+        const baseTitle = uploadTitle.trim();
+        if (baseTitle) {
+          formData.append(
+            "title",
+            queue.length > 1 ? `${baseTitle} (${i + 1})` : baseTitle
+          );
+        }
+        if (uploadCreatedByLabel.trim()) {
+          formData.append("createdByLabel", uploadCreatedByLabel.trim());
+        }
+        if (detectedTimkerKey) {
+          formData.append("timkerCode", detectedTimkerKey);
+        }
+        if (selectedVerifierEmails.length > 0) {
+          formData.append(
+            "assignedVerifiers",
+            JSON.stringify(selectedVerifierEmails)
+          );
+        }
+
+        try {
+          const res = await fetch("/api/documents/upload", {
+            method: "POST",
+            body: formData,
+          });
+
+          if (res.status === 413) {
+            failedItems.push({
+              name: file.name,
+              reason:
+                "Ukuran berkas melebihi batas unggah langsung (~4 MB). Hubungi admin atau tim verifikator Timker masing-masing.",
+            });
+            continue;
+          }
+
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            failedItems.push({
+              name: file.name,
+              reason: data.error || `Gagal unggah (HTTP ${res.status}).`,
+            });
+            continue;
+          }
+
+          const createdDoc: DocumentItem = {
+            ...data.document,
+            verificationStatus: "menunggu",
+            uploadedByEmail:
+              data.document?.uploadedByEmail ?? currentUser.email,
+            assignedVerifiers:
+              data.document?.assignedVerifiers ?? selectedVerifierEmails,
+            timkerCode: data.document?.timkerCode ?? detectedTimkerKey,
+          };
+          createdDocs.push(createdDoc);
+          successNames.push(file.name);
+        } catch {
+          failedItems.push({
+            name: file.name,
+            reason: "Terjadi kesalahan jaringan saat mengunggah.",
+          });
+        }
+      }
+
+      if (createdDocs.length > 0) {
+        setDocuments((prev) => [...createdDocs.reverse(), ...prev]);
+        if (!selectedDocForLink) setSelectedDocForLink(createdDocs[0].id);
+        await refreshAuditLogs();
+      }
+
+      if (failedItems.length === 0) {
+        handleClearUploadFiles();
         setUploadTitle("");
-        setUploadCreatedByLabel("");
+        setReplaceTargetDocId("");
+        setUploadCreatedByLabel(currentUserTimker ?? "");
         pushNotice(
           "success",
           "Upload Dokumen Berhasil",
-          data.message || `Dokumen "${uploadedFileName}" berhasil diunggah.`,
+          successNames.length === 1
+            ? `Dokumen "${successNames[0]}" berhasil diunggah & dikirim ke verifikator.`
+            : `${successNames.length} dokumen berhasil diunggah & dikirim ke verifikator.`,
           "upload"
         );
-        await refreshAuditLogs();
+      } else {
+        const remainingFailedFiles = queue.filter((f) =>
+          failedItems.some((item) => item.name === f.name)
+        );
+        setUploadFiles(remainingFailedFiles);
+
+        const failureSummary = failedItems
+          .map((item) => `${item.name}: ${item.reason}`)
+          .join(" | ");
+
+        pushNotice(
+          "error",
+          successNames.length > 0
+            ? `Sebagian Gagal (${successNames.length} berhasil, ${failedItems.length} gagal)`
+            : "Upload Dokumen Gagal",
+          failureSummary,
+          "upload",
+          9000
+        );
       }
-    } catch {
-      pushNotice(
-        "error",
-        "Upload Dokumen Gagal",
-        "Terjadi kesalahan jaringan saat mengunggah dokumen.",
-        "upload"
-      );
     } finally {
       setBusyAction(false);
     }
@@ -1460,8 +2369,8 @@ export function BankDataDashboard({
       );
       setLinks((prev) => prev.filter((al) => al.documentId !== doc.id));
       setSelectedDocIds((prev) => prev.filter((id) => id !== doc.id));
-      if (previewDoc?.id === doc.id) setPreviewDoc(null);
       if (linkingDoc?.id === doc.id) setLinkingDoc(null);
+      if (reviewingDocId === doc.id) setReviewingDocId(null);
 
       pushNotice(
         "success",
@@ -1517,58 +2426,18 @@ export function BankDataDashboard({
     }
   }
 
-  async function handleUnlinkFolderLink(linkItem: FolderLinkItem) {
-    setBusyAction(true);
-    const doc = docById.get(linkItem.documentId);
-    const targetName =
-      hierarchicalFoldersMemoPath.get(linkItem.targetFolderId) ??
-      folderById.get(linkItem.targetFolderId)?.name ??
-      linkItem.targetFolderId;
-
-    try {
-      const res = await fetch(
-        `/api/folders/link?id=${encodeURIComponent(linkItem.id)}`,
-        { method: "DELETE" }
-      );
-      if (!res.ok && res.status !== 404) {
-        const data = await res.json().catch(() => ({}));
-        pushNotice(
-          "error",
-          "Penarikan Tautan Gagal",
-          data.error || "Gagal menarik tautan folder penilaian.",
-          "link"
-        );
-        return;
-      }
-
-      setFolderLinksState((prev) =>
-        prev.filter((item) => item.id !== linkItem.id)
-      );
-      if (doc) {
-        appendEvaluatorAlert(doc, "unlinked", [targetName]);
-      }
-      pushNotice(
-        "success",
-        "Tautan Ditarik",
-        `Tautan ke subfolder "${targetName}" berhasil ditarik.`,
-        "link"
-      );
-      await refreshAuditLogs();
-    } catch {
-      pushNotice(
-        "error",
-        "Penarikan Tautan Gagal",
-        "Terjadi kesalahan jaringan saat menarik tautan.",
-        "link"
-      );
-    } finally {
-      setBusyAction(false);
-    }
-  }
-
   async function handleLinkToPenilaianFolder(e: React.FormEvent) {
     e.preventDefault();
     if (!linkingDoc || !linkTargetFolderId) return;
+    if (!isApprovedDocumentStatus(linkingDoc.verificationStatus)) {
+      pushNotice(
+        "error",
+        "Dokumen Belum Disetujui",
+        "Hanya dokumen berstatus VERIFIED yang dapat ditautkan ke subfolder penilaian.",
+        "link"
+      );
+      return;
+    }
 
     setBusyAction(true);
     const targetFolderObj = folderById.get(linkTargetFolderId);
@@ -1641,13 +2510,34 @@ export function BankDataDashboard({
 
   async function handleVerifyDocument(
     docId: string,
-    status: "verified" | "revision" | "rejected"
+    status: "verified" | "revision" | "rejected",
+    overrideNotes?: string
   ) {
+    const docObj = docById.get(docId);
+    if (docObj && !canUserVerifySpecificDoc(docObj)) {
+      pushNotice(
+        "error",
+        "Akses Verifikasi Ditolak",
+        "Peran Anda tidak memiliki hak memverifikasi dokumen.",
+        "general"
+      );
+      return;
+    }
+
     setBusyAction(true);
-    const notes = verifyNotesMap[docId] ?? "";
+    const notes = (
+      overrideNotes !== undefined ? overrideNotes : (verifyNotesMap[docId] ?? "")
+    ).trim();
+    setVerifyNotesMap((prev) => ({ ...prev, [docId]: notes }));
+
+    const targetIndukId =
+      docObj?.isShortcut && docObj.targetDocumentId
+        ? docObj.targetDocumentId
+        : docId;
+    const indukObj = rawDocById.get(targetIndukId) ?? docObj;
 
     try {
-      const res = await fetch(`/api/documents/${docId}/verify`, {
+      const res = await fetch(`/api/documents/${targetIndukId}/verify`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status, notes }),
@@ -1662,23 +2552,38 @@ export function BankDataDashboard({
           "general"
         );
       } else {
+        const nowIso = new Date().toISOString();
         setDocuments((prev) =>
-          prev.map((item) =>
-            item.id === docId
-              ? {
-                  ...item,
-                  verificationStatus: status,
-                  verificationNotes: notes || null,
-                  verifiedBy: currentUser.email,
-                  verifiedAt: new Date().toISOString(),
-                }
-              : item
-          )
+          prev.map((item) => {
+            const isTargetOrShortcutOfTarget =
+              item.id === targetIndukId ||
+              (item.isShortcut && item.targetDocumentId === targetIndukId);
+            if (!isTargetOrShortcutOfTarget) return item;
+            return {
+              ...item,
+              verificationStatus: status,
+              verificationNotes: notes || item.verificationNotes || null,
+              verifiedBy: currentUser.email,
+              verifiedAt: nowIso,
+            };
+          })
         );
+
+        if ((status === "revision" || status === "rejected") && indukObj) {
+          await notifyUploaderOnVerificationChange(indukObj, status, notes);
+        }
+
+        if (reviewingDocId === docId || reviewingDocId === targetIndukId) {
+          setReviewingDocId(null);
+        }
+
         pushNotice(
           "success",
           "Verifikasi Berhasil",
-          data.message || "Status dokumen diperbarui.",
+          data.message ||
+            (status === "revision" || status === "rejected"
+              ? `Status ${status.toUpperCase()} disimpan (ditandai merah & belum dapat digunakan), dan notifikasi dikirim ke pengunggah.`
+              : "Dokumen disetujui (VERIFIED) dan siap digunakan/ditautkan."),
           "general"
         );
         await refreshAuditLogs();
@@ -1695,13 +2600,77 @@ export function BankDataDashboard({
     }
   }
 
+  const lkeKategoriOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          assessments.map((a) => (a.category ?? "").trim()).filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b, "id", { sensitivity: "base" })),
+    [assessments]
+  );
+
+  const lkeKomponenOptions = useMemo(() => {
+    const base = lkeKategoriFilter
+      ? assessments.filter((a) => a.category === lkeKategoriFilter)
+      : assessments;
+    return Array.from(
+      new Set(base.map((a) => (a.component ?? "").trim()).filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b, "id", { sensitivity: "base" }));
+  }, [assessments, lkeKategoriFilter]);
+
+  const lkeSubKomponenOptions = useMemo(() => {
+    const base = assessments.filter(
+      (a) =>
+        (!lkeKategoriFilter || a.category === lkeKategoriFilter) &&
+        (!lkeKomponenFilter || (a.component ?? "") === lkeKomponenFilter)
+    );
+    return Array.from(
+      new Set(base.map((a) => (a.subComponent ?? "").trim()).filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b, "id", { sensitivity: "base" }));
+  }, [assessments, lkeKategoriFilter, lkeKomponenFilter]);
+
+  const filteredLkeAssessments = useMemo(() => {
+    const q = lkeSearchQuery.trim().toLowerCase();
+    return assessments.filter((item) => {
+      if (lkeKategoriFilter && item.category !== lkeKategoriFilter) return false;
+      if (lkeKomponenFilter && (item.component ?? "") !== lkeKomponenFilter)
+        return false;
+      if (
+        lkeSubKomponenFilter &&
+        (item.subComponent ?? "") !== lkeSubKomponenFilter
+      )
+        return false;
+      if (!q) return true;
+      const hay = `${item.code} ${item.title} ${item.category} ${item.component ?? ""} ${item.subComponent ?? ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [
+    assessments,
+    lkeKategoriFilter,
+    lkeKomponenFilter,
+    lkeSubKomponenFilter,
+    lkeSearchQuery,
+  ]);
+
   async function handleLinkAssessments(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedDocForLink || selectedAssessmentIds.length === 0) {
       pushNotice(
         "error",
         "Penautan Gagal",
-        "Pilih dokumen dan minimal satu item penilaian LKE.",
+        "Pilih dokumen dan minimal satu butir/poin penilaian LKE.",
+        "link"
+      );
+      return;
+    }
+
+    const chosenDoc = docById.get(selectedDocForLink);
+    if (chosenDoc && !isApprovedDocumentStatus(chosenDoc.effectiveStatus)) {
+      pushNotice(
+        "error",
+        "Dokumen Belum Disetujui",
+        "Dokumen berstatus revisi/ditolak/menunggu tidak dapat ditautkan ke LKE.",
         "link"
       );
       return;
@@ -1905,34 +2874,40 @@ export function BankDataDashboard({
   }
 
   function parseUserRolesFromRow(u: WhitelistUserItem): AppRole[] {
-    const fallback = (u.role as AppRole) || "pegawai";
-    if (!u.rolesJson) return [fallback];
-    try {
-      const parsed = JSON.parse(u.rolesJson);
-      if (Array.isArray(parsed)) {
-        const valid = parsed
-          .map((r) => String(r).trim().toLowerCase())
-          .filter((r): r is AppRole =>
-            (APP_ROLES as readonly string[]).includes(r)
-          );
-        if (valid.length > 0) return Array.from(new Set(valid));
-      }
-    } catch {
-      // Abaikan format rolesJson tidak valid
+    return parseRolesFromRowData(u);
+  }
+
+  function hasEffectiveCrossTeam(u: WhitelistUserItem): boolean {
+    if (typeof u.effectiveCrossTeamAccess === "boolean") {
+      return u.effectiveCrossTeamAccess;
     }
-    return [fallback];
+    const roles = parseUserRolesFromRow(u);
+    const flag =
+      typeof u.crossTeamAccess === "boolean"
+        ? u.crossTeamAccess
+        : u.crossTeamAccess === 1;
+    return canAccessAllTimkers({
+      roles,
+      crossTeamAccess: flag,
+    });
   }
 
   function startEditWhitelistUser(u: WhitelistUserItem) {
     const roles = parseUserRolesFromRow(u);
+    const explicitFlag =
+      typeof u.crossTeamAccess === "boolean"
+        ? u.crossTeamAccess
+        : u.crossTeamAccess === 1;
     setUserEmail(u.email);
     setUserName(u.name);
     setUserRoles(roles.length > 0 ? roles : ["pegawai"]);
+    setUserTimker(normalizeTimker(u.timker) ?? "Timker 1");
+    setUserCrossTeamAccess(explicitFlag);
     setUserActive(u.isActive === 1);
     pushNotice(
       "info",
       "Mode Edit Akun",
-      `Memuat data ${u.email} ke form edit peran & status aktif.`,
+      `Memuat data ${u.email} ke form edit peran, Timker, & akses lintas timker.`,
       "user"
     );
   }
@@ -1941,6 +2916,10 @@ export function BankDataDashboard({
     setBusyAction(true);
     const nextActive = u.isActive === 1 ? 0 : 1;
     const roles = parseUserRolesFromRow(u);
+    const explicitFlag =
+      typeof u.crossTeamAccess === "boolean"
+        ? u.crossTeamAccess
+        : u.crossTeamAccess === 1;
 
     try {
       const res = await fetch("/api/users", {
@@ -1952,6 +2931,8 @@ export function BankDataDashboard({
           role: u.role,
           roles,
           rolesJson: JSON.stringify(roles),
+          timker: normalizeTimker(u.timker),
+          crossTeamAccess: explicitFlag,
           isActive: nextActive,
         }),
       });
@@ -1971,6 +2952,7 @@ export function BankDataDashboard({
         setUsers((prev) =>
           prev.map((item) => (item.id === u.id ? saved : item))
         );
+        await refreshUsersList();
         pushNotice(
           "success",
           "Status Akun Diperbarui",
@@ -2045,6 +3027,11 @@ export function BankDataDashboard({
     setBusyAction(true);
     const normalizedRoles: AppRole[] = Array.from(new Set<AppRole>(userRoles));
     const primaryRole: UserRole = normalizedRoles[0];
+    const normalizedTimker = normalizeTimker(userTimker);
+    const effectiveFlag = canAccessAllTimkers({
+      roles: normalizedRoles,
+      crossTeamAccess: userCrossTeamAccess,
+    });
 
     try {
       const res = await fetch("/api/users", {
@@ -2056,6 +3043,8 @@ export function BankDataDashboard({
           role: primaryRole,
           roles: normalizedRoles,
           rolesJson: JSON.stringify(normalizedRoles),
+          timker: normalizedTimker,
+          crossTeamAccess: effectiveFlag,
           isActive: userActive ? 1 : 0,
         }),
       });
@@ -2076,9 +3065,12 @@ export function BankDataDashboard({
             ? prev.map((u) => (u.email === savedUser.email ? savedUser : u))
             : [...prev, savedUser];
         });
+        await refreshUsersList();
         setUserEmail("");
         setUserName("");
         setUserRoles(["pegawai"]);
+        setUserTimker("Timker 1");
+        setUserCrossTeamAccess(false);
         setUserActive(true);
         pushNotice(
           "success",
@@ -2100,6 +3092,194 @@ export function BankDataDashboard({
     }
   }
 
+  const [confirmPermanentFolder, setConfirmPermanentFolder] =
+    useState<FolderItem | null>(null);
+
+  const collectClientSubtreeIds = useCallback(
+    (rootFolderId: string): string[] => {
+      const result = new Set<string>([rootFolderId]);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const f of folders) {
+          if (f.parentId && result.has(f.parentId) && !result.has(f.id)) {
+            result.add(f.id);
+            changed = true;
+          }
+        }
+      }
+      return Array.from(result);
+    },
+    [folders]
+  );
+
+  async function handleArchiveFolderTree(folder: FolderItem) {
+    if (!canViewArchived || busyAction) return;
+    setBusyAction(true);
+    const nowIso = new Date().toISOString();
+    const subtreeIds = collectClientSubtreeIds(folder.id);
+    const subtreeSet = new Set(subtreeIds);
+
+    try {
+      const res = await fetch(`/api/folders/${encodeURIComponent(folder.id)}/archive`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        pushNotice(
+          "error",
+          "Arsipkan Folder Gagal",
+          data.error || "Gagal memindahkan folder beserta isinya ke Arsip.",
+          "folder"
+        );
+        return;
+      }
+
+      setFolders((prev) =>
+        prev.map((f) =>
+          subtreeSet.has(f.id)
+            ? { ...f, isArchived: 1, archivedAt: nowIso, archivedBy: currentUser.email }
+            : f
+        )
+      );
+      setDocuments((prev) =>
+        prev.map((d) =>
+          subtreeSet.has(d.folderId)
+            ? { ...d, isArchived: 1, archivedAt: nowIso, archivedBy: currentUser.email }
+            : d
+        )
+      );
+      if (explorerFolderId && subtreeSet.has(explorerFolderId)) {
+        setExplorerFolderId("");
+      }
+      pushNotice(
+        "success",
+        "Folder Dipindahkan ke Arsip",
+        data.message ||
+          `Folder "${folder.name}" beserta seluruh isinya masuk ke daftar Arsip.`,
+        "folder"
+      );
+      await refreshAuditLogs();
+    } catch {
+      pushNotice(
+        "error",
+        "Arsipkan Folder Gagal",
+        "Terjadi kesalahan jaringan saat mengarsipkan folder.",
+        "folder"
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleRestoreFolderTree(folder: FolderItem) {
+    if (!canViewArchived || busyAction) return;
+    setBusyAction(true);
+    const subtreeIds = collectClientSubtreeIds(folder.id);
+    const subtreeSet = new Set(subtreeIds);
+
+    try {
+      const res = await fetch(`/api/folders/${encodeURIComponent(folder.id)}/restore`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        pushNotice(
+          "error",
+          "Pulihkan Arsip Gagal",
+          data.error || "Gagal memulihkan folder dari Arsip.",
+          "folder"
+        );
+        return;
+      }
+
+      setFolders((prev) =>
+        prev.map((f) => {
+          if (!subtreeSet.has(f.id)) return f;
+          const parentObj = f.parentId
+            ? prev.find((p) => p.id === f.parentId)
+            : null;
+          return {
+            ...f,
+            parentId: parentObj && parentObj.isArchived === 1 ? null : f.parentId,
+            isArchived: 0,
+            archivedAt: null,
+            archivedBy: null,
+          };
+        })
+      );
+      setDocuments((prev) =>
+        prev.map((d) =>
+          subtreeSet.has(d.folderId)
+            ? { ...d, isArchived: 0, archivedAt: null, archivedBy: null }
+            : d
+        )
+      );
+      pushNotice(
+        "success",
+        "Arsip Dipulihkan",
+        data.message ||
+          `Folder "${folder.name}" beserta seluruh isinya berhasil dipulihkan.`,
+        "folder"
+      );
+      await refreshAuditLogs();
+    } catch {
+      pushNotice(
+        "error",
+        "Pulihkan Arsip Gagal",
+        "Terjadi kesalahan jaringan saat memulihkan folder.",
+        "folder"
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handlePermanentDeleteFolderTree(folder: FolderItem) {
+    if (!canPermanentDelete || busyAction) return;
+    setBusyAction(true);
+    const subtreeIds = collectClientSubtreeIds(folder.id);
+    const subtreeSet = new Set(subtreeIds);
+
+    try {
+      const res = await fetch(
+        `/api/folders/${encodeURIComponent(folder.id)}/permanent`,
+        { method: "DELETE" }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        pushNotice(
+          "error",
+          "Hapus Permanen Gagal",
+          data.error || "Gagal menghapus permanen folder.",
+          "delete"
+        );
+        return;
+      }
+
+      setFolders((prev) => prev.filter((f) => !subtreeSet.has(f.id)));
+      setDocuments((prev) => prev.filter((d) => !subtreeSet.has(d.folderId)));
+      setConfirmPermanentFolder(null);
+      pushNotice(
+        "success",
+        "Dihapus Permanen",
+        data.message ||
+          `Folder "${folder.name}" beserta seluruh isinya dihapus permanen.`,
+        "delete"
+      );
+      await refreshAuditLogs();
+    } catch {
+      pushNotice(
+        "error",
+        "Hapus Permanen Gagal",
+        "Terjadi kesalahan jaringan saat menghapus permanen folder.",
+        "delete"
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
   const toggleSelectDoc = useCallback((docId: string) => {
     setSelectedDocIds((prev) =>
       prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
@@ -2115,8 +3295,19 @@ export function BankDataDashboard({
   }, []);
 
   function openBulkLinkModal(docsToLink: DocumentItem[]) {
-    if (docsToLink.length === 0) return;
-    setBulkLinkingDocs(docsToLink);
+    const approvedOnly = docsToLink.filter((d) =>
+      isApprovedDocumentStatus(d.verificationStatus)
+    );
+    if (approvedOnly.length === 0) {
+      pushNotice(
+        "error",
+        "Tidak Ada Dokumen Disetujui",
+        "Pilih dokumen berstatus VERIFIED untuk ditautkan ke folder penilaian.",
+        "link"
+      );
+      return;
+    }
+    setBulkLinkingDocs(approvedOnly);
     setBulkLinkTargetFolderId(penilaianTargetFolders[0]?.id ?? "");
   }
 
@@ -2235,14 +3426,18 @@ export function BankDataDashboard({
 
   const docCountByFolder = useMemo(() => {
     const map = new Map<string, number>();
-    for (const d of documents) {
+    for (const d of visibleDocuments) {
+      if (d.isArchived === 1) continue;
       map.set(d.folderId, (map.get(d.folderId) ?? 0) + 1);
     }
     for (const fl of folderLinksState) {
-      map.set(fl.targetFolderId, (map.get(fl.targetFolderId) ?? 0) + 1);
+      const doc = docById.get(fl.documentId);
+      if (doc && doc.isArchived !== 1) {
+        map.set(fl.targetFolderId, (map.get(fl.targetFolderId) ?? 0) + 1);
+      }
     }
     return map;
-  }, [documents, folderLinksState]);
+  }, [visibleDocuments, folderLinksState, docById]);
 
   const timkerCards = useMemo(() => {
     const matched = folders.filter((f) =>
@@ -2262,33 +3457,33 @@ export function BankDataDashboard({
   const searchedDocuments = useMemo(() => {
     const kw = searchKeyword.trim().toLowerCase();
     if (!kw) return [];
-    return documents.filter(
+    return sortedDocuments.filter(
       (d) =>
         d.title.toLowerCase().includes(kw) ||
         d.fileName.toLowerCase().includes(kw)
     );
-  }, [documents, searchKeyword]);
+  }, [sortedDocuments, searchKeyword]);
 
-  const folderLinksByDocId = useMemo(() => {
-    const map = new Map<string, FolderLinkItem[]>();
-    for (const fl of folderLinksState) {
-      const list = map.get(fl.documentId) ?? [];
-      list.push(fl);
-      map.set(fl.documentId, list);
-    }
-    return map;
-  }, [folderLinksState]);
-
-  const explorerDocs = useMemo(() => {
+  const explorerDocs = useMemo<ResolvedDocumentItem[]>(() => {
     if (!explorerFolderId) return [];
 
     if (penilaianBranchIds.has(explorerFolderId)) {
       const seen = new Set<string>();
-      const linkedList: DocumentItem[] = [];
+      const linkedList: ResolvedDocumentItem[] = [];
       for (const fl of folderLinksState) {
         if (fl.targetFolderId !== explorerFolderId) continue;
         const doc = docById.get(fl.documentId);
-        if (doc && !seen.has(doc.id)) {
+        if (doc && doc.isArchived !== 1 && !seen.has(doc.id)) {
+          seen.add(doc.id);
+          linkedList.push(doc);
+        }
+      }
+      for (const doc of sortedDocuments) {
+        if (
+          doc.folderId === explorerFolderId &&
+          doc.isArchived !== 1 &&
+          !seen.has(doc.id)
+        ) {
           seen.add(doc.id);
           linkedList.push(doc);
         }
@@ -2296,17 +3491,21 @@ export function BankDataDashboard({
       return linkedList;
     }
 
-    return documents.filter((d) => d.folderId === explorerFolderId);
+    const subtreeIds = new Set(collectDescendantFolderIds(explorerFolderId));
+    return sortedDocuments.filter(
+      (d) => subtreeIds.has(d.folderId) && d.isArchived !== 1
+    );
   }, [
     explorerFolderId,
     penilaianBranchIds,
     folderLinksState,
     docById,
-    documents,
+    sortedDocuments,
+    collectDescendantFolderIds,
   ]);
 
   const linkedDocsByAssessment = useMemo(() => {
-    const map = new Map<string, DocumentItem[]>();
+    const map = new Map<string, ResolvedDocumentItem[]>();
     for (const l of links) {
       const doc = docById.get(l.documentId);
       if (!doc) continue;
@@ -2316,6 +3515,120 @@ export function BankDataDashboard({
     }
     return map;
   }, [links, docById]);
+
+  const mainPenilaianButtons = useMemo(() => {
+    const topPenilaianFolders = penilaianTargetFolders.filter(
+      (f) =>
+        !f.parentId || !penilaianTargetFolders.some((p) => p.id === f.parentId)
+    );
+
+    const seen = new Set<string>();
+    const result: string[] = [];
+
+    for (const f of topPenilaianFolders) {
+      const trimmed = f.name.trim();
+      const key = trimmed.toLowerCase();
+      if (trimmed && !seen.has(key)) {
+        seen.add(key);
+        result.push(trimmed);
+      }
+    }
+
+    for (const cat of MAIN_PENILAIAN_CATEGORIES) {
+      const key = cat.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(cat);
+      }
+    }
+
+    return result;
+  }, [penilaianTargetFolders]);
+
+  const selectedPenilaianCategoryRoot = useMemo<FolderItem | null>(() => {
+    if (!activePenilaianSubfolder) return null;
+    const target = activePenilaianSubfolder.trim().toLowerCase();
+    return (
+      penilaianTargetFolders.find(
+        (f) => f.name.trim().toLowerCase() === target
+      ) ?? null
+    );
+  }, [activePenilaianSubfolder, penilaianTargetFolders]);
+
+  const activePenilaianFolderDocs = useMemo<ResolvedDocumentItem[]>(() => {
+    if (
+      !selectedPenilaianNodeId ||
+      !penilaianBranchIds.has(selectedPenilaianNodeId)
+    ) {
+      return [];
+    }
+
+    const seen = new Set<string>();
+    const list: ResolvedDocumentItem[] = [];
+
+    for (const fl of folderLinksState) {
+      if (fl.targetFolderId !== selectedPenilaianNodeId) continue;
+      const doc = docById.get(fl.documentId);
+      if (doc && doc.isArchived !== 1 && !seen.has(doc.id)) {
+        seen.add(doc.id);
+        list.push(doc);
+      }
+    }
+
+    for (const doc of sortedDocuments) {
+      if (
+        doc.folderId === selectedPenilaianNodeId &&
+        penilaianBranchIds.has(doc.folderId) &&
+        doc.isArchived !== 1 &&
+        !seen.has(doc.id)
+      ) {
+        seen.add(doc.id);
+        list.push(doc);
+      }
+    }
+
+    return list;
+  }, [
+    selectedPenilaianNodeId,
+    penilaianBranchIds,
+    folderLinksState,
+    docById,
+    sortedDocuments,
+  ]);
+
+  const handleSelectMainPenilaian = useCallback(
+    (categoryName: string) => {
+      const isSame =
+        activePenilaianSubfolder?.toLowerCase() === categoryName.toLowerCase();
+      if (isSame) {
+        setActivePenilaianSubfolder(null);
+        setSelectedPenilaianNodeId("");
+        return;
+      }
+
+      const target = categoryName.trim().toLowerCase();
+      const matchedRoot = penilaianTargetFolders.find(
+        (f) => f.name.trim().toLowerCase() === target
+      );
+
+      setActivePenilaianSubfolder(categoryName);
+      setLkeKategoriFilter(categoryName);
+      setLkeKomponenFilter("");
+      setLkeSubKomponenFilter("");
+
+      if (matchedRoot) {
+        setSelectedPenilaianNodeId(matchedRoot.id);
+        setExpandedPenilaianFolderIds((prev) => {
+          const next = new Set(prev);
+          next.add(matchedRoot.id);
+          return next;
+        });
+      } else {
+        setSelectedPenilaianNodeId("");
+      }
+    },
+    [activePenilaianSubfolder, penilaianTargetFolders]
+  );
 
   const unreadEvaluatorAlertCount = useMemo(
     () => evaluatorAlerts.filter((a) => !a.read).length,
@@ -2327,43 +3640,193 @@ export function BankDataDashboard({
     label: string;
     visible: boolean;
   }> = [
-    { id: "documents", label: "Dokumen & Upload", visible: true },
-    { id: "folder_explorer", label: "Isi Folder (Preview)", visible: true },
-    { id: "register", label: "Register & Export", visible: true },
+    { id: "documents", label: "Dokumen & Upload", visible: !isAuditorOnlyActive },
+    { id: "folder_explorer", label: "Isi Folder (Preview)", visible: !isAuditorOnlyActive },
+    { id: "register", label: "Register & Export", visible: !isAuditorOnlyActive },
     {
       id: "locked_folders",
       label: "Folder Terkunci",
-      visible: canViewLockedFolders,
+      visible: !isAuditorOnlyActive && canViewLockedFolders,
+    },
+    {
+      id: "archived",
+      label: "Archived",
+      visible: !isAuditorOnlyActive && canViewArchived,
     },
     {
       id: "assessments",
       label: "Penilaian & Tautan (LKE)",
       visible: canViewAssessmentMenu,
     },
-    { id: "shares", label: "Berbagi Terbatas", visible: canManageShares },
-    { id: "users", label: "Whitelist & Role", visible: canManageUsers },
-    { id: "audit", label: "Log Aktivitas", visible: canViewAuditLogs },
+    { id: "shares", label: "Berbagi Terbatas", visible: !isAuditorOnlyActive && canManageShares },
+    { id: "users", label: "Whitelist & Role", visible: !isAuditorOnlyActive && canManageUsers },
+    { id: "audit", label: "Log Aktivitas", visible: !isAuditorOnlyActive && canViewAuditLogs },
   ];
 
   function handleSelectTimkerCard(timkerId: string) {
     setSelectedTimkerId(timkerId);
     setExplorerFolderId(timkerId);
+    setExpandedExplorerLinkDocId(null);
+    const descendants = collectDescendantFolderIds(timkerId);
     setExpandedFolderIds((prev) => {
       const next = new Set(prev);
-      next.add(timkerId);
+      for (const id of descendants) {
+        next.add(id);
+      }
       return next;
     });
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      {activeReviewDoc ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl rounded-2xl border border-teal-200 bg-white p-5 shadow-2xl space-y-4 my-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="min-w-0">
+                <span className="inline-block rounded bg-sky-100 px-2 py-0.5 text-[10px] font-bold uppercase text-sky-900">
+                  {activeReviewDoc.deleteRequested
+                    ? "VERIFIKASI HAPUS"
+                    : "VERIFIKASI DOKUMEN"}
+                </span>
+                <h3 className="mt-1 text-sm font-bold text-teal-950 truncate">
+                  {activeReviewDoc.fileName || activeReviewDoc.title}
+                </h3>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {getActualMasterDataFolderPath(
+                    activeReviewDoc,
+                    folderPathById,
+                    folderById,
+                    rawDocById,
+                    documents
+                  )}{" "}
+                  • {(activeReviewDoc.effectiveSizeBytes / 1024).toFixed(1)} KB
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewingDocId(null)}
+                className="rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs">
+              <span>
+                Status saat ini:{" "}
+                <strong className="uppercase text-teal-900">
+                  {activeReviewDoc.effectiveStatus}
+                </strong>
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {getDriveDocPreviewHref(activeReviewDoc) ? (
+                  <a
+                    href={getDriveDocPreviewHref(activeReviewDoc) ?? "#"}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg bg-teal-700 px-3 py-1 text-xs font-semibold text-white hover:bg-teal-800"
+                  >
+                    Preview Drive
+                  </a>
+                ) : null}
+                {getDriveDocFolderHref(activeReviewDoc, folderById) ? (
+                  <a
+                    href={getDriveDocFolderHref(activeReviewDoc, folderById) ?? "#"}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Folder Drive
+                  </a>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                Catatan pemeriksaan / alasan revisi / penolakan
+              </label>
+              <input
+                type="text"
+                value={reviewModalNotes}
+                onChange={(e) => setReviewModalNotes(e.target.value)}
+                placeholder="Catatan pemeriksaan / alasan revisi / penolakan"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setReviewingDocId(null)}
+                className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Tutup
+              </button>
+
+              {canUserVerifySpecificDoc(activeReviewDoc) ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      handleVerifyDocument(
+                        activeReviewDoc.id,
+                        "verified",
+                        reviewModalNotes
+                      )
+                    }
+                    className="rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    Setujui (Verifikasi)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      handleVerifyDocument(
+                        activeReviewDoc.id,
+                        "revision",
+                        reviewModalNotes
+                      )
+                    }
+                    className="rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    Revisi
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      handleVerifyDocument(
+                        activeReviewDoc.id,
+                        "rejected",
+                        reviewModalNotes
+                      )
+                    }
+                    className="rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    Tolak
+                  </button>
+                </div>
+              ) : (
+                <span className="text-xs text-slate-500">
+                  Hanya verifikator/katim/admin yang dapat memproses aksi.
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {linkingDoc ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
           <div className="w-full max-w-lg rounded-2xl border border-teal-200 bg-white p-5 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-sm font-bold text-teal-950">
-                  Tautkan Dokumen ke Subfolder PENILAIAN
+                  Tautkan Dokumen ke Subfolder PENILAIAN (Shortcut)
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5 truncate">
                   Dokumen:{" "}
@@ -2477,9 +3940,9 @@ export function BankDataDashboard({
       {sidebarOpen ? (
         <aside
           aria-label="Navigasi Utama"
-          className="fixed inset-y-0 left-0 z-40 w-56 shrink-0 border-r border-teal-900/15 bg-gradient-to-b from-teal-900 via-teal-800 to-emerald-900 text-white flex flex-col justify-between shadow-xl md:static md:shadow-none"
+          className="fixed inset-y-0 left-0 z-40 w-56 border-r border-teal-900/15 bg-gradient-to-b from-teal-900 via-teal-800 to-emerald-900 text-white flex flex-col justify-between shadow-xl overflow-y-auto"
         >
-          <div className="p-3 space-y-4 overflow-y-auto">
+          <div className="p-3 space-y-3">
             <div className="flex items-center justify-between gap-1.5 border-b border-white/15 pb-3">
               <div className="flex items-center gap-2 min-w-0">
                 {!logoMissing ? (
@@ -2521,7 +3984,54 @@ export function BankDataDashboard({
               </button>
             </div>
 
-            <nav aria-label="Menu Modul" className="space-y-1">
+            <div className="rounded-xl border border-white/15 bg-black/15 p-2.5 space-y-2">
+              <div className="text-[11px] space-y-0.5">
+                {currentUser.name ? (
+                  <div
+                    title={currentUser.name}
+                    className="font-bold truncate text-white"
+                  >
+                    {currentUser.name}
+                  </div>
+                ) : null}
+                <div
+                  title={currentUser.email}
+                  className="text-[10px] truncate text-emerald-100/90"
+                >
+                  {currentUser.email}
+                </div>
+                <div className="pt-1">
+                  <ActiveRoleSwitcher
+                    roles={userRolesList}
+                    activeRole={effectiveRole}
+                    variant="sidebar"
+                  />
+                </div>
+                <div className="pt-1 flex flex-wrap items-center gap-1">
+                  {currentUserTimker ? (
+                    <span className="inline-block rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                      {currentUserTimker}
+                    </span>
+                  ) : null}
+                  {currentUserCrossTeam ? (
+                    <span className="inline-block rounded bg-amber-400/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-100">
+                      Lintas Timker
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <form action={onSignOut}>
+                <button
+                  type="submit"
+                  className="w-full rounded-lg border border-white/25 bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-red-600 hover:border-red-500 cursor-pointer"
+                >
+                  Keluar
+                </button>
+              </form>
+            </div>
+
+            <nav aria-label="Menu Modul" className="space-y-1 pt-1">
               <p className="px-2 text-[10px] font-bold uppercase tracking-wider text-emerald-200/80">
                 Menu
               </p>
@@ -2532,10 +4042,12 @@ export function BankDataDashboard({
                     const isActive = activeTab === item.id;
                     const badgeCount =
                       item.id === "documents"
-                        ? documents.length
+                        ? sortedDocuments.length
                         : item.id === "locked_folders"
                           ? lockedFolders.length
-                          : null;
+                          : item.id === "assessments"
+                            ? penilaianTargetFolders.length + assessments.length
+                            : null;
 
                     return (
                       <button
@@ -2576,44 +4088,15 @@ export function BankDataDashboard({
               </div>
             </nav>
           </div>
-
-          <div className="border-t border-white/15 p-3 space-y-2.5 bg-black/15">
-            <div className="text-[11px] space-y-0.5">
-              {currentUser.name ? (
-                <div
-                  title={currentUser.name}
-                  className="font-bold truncate text-white"
-                >
-                  {currentUser.name}
-                </div>
-              ) : null}
-              <div
-                title={currentUser.email}
-                className="text-[10px] truncate text-emerald-100/90"
-              >
-                {currentUser.email}
-              </div>
-              <div className="pt-1 flex items-center justify-between gap-1">
-                <span className="inline-block rounded bg-emerald-400/25 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-100">
-                  {effectiveRole}
-                </span>
-              </div>
-            </div>
-
-            <form action={onSignOut}>
-              <button
-                type="submit"
-                className="w-full rounded-lg border border-white/25 bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-red-600 hover:border-red-500 cursor-pointer"
-              >
-                Keluar
-              </button>
-            </form>
-          </div>
         </aside>
       ) : null}
 
-      <div className="flex-1 min-w-0 flex flex-col">
-        <div className="border-b border-slate-200 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div
+        className={`min-w-0 flex flex-col transition-[padding] duration-150 ${
+          sidebarOpen ? "md:pl-56" : "md:pl-0"
+        }`}
+      >
+        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             {!sidebarOpen ? (
               <button
@@ -2631,15 +4114,24 @@ export function BankDataDashboard({
               </h1>
               <p className="text-[11px] text-slate-500">
                 Master Data (Timker 1–6) &amp; Penilaian
+                {currentUserTimker ? ` • ${currentUserTimker}` : ""}
+                {currentUserCrossTeam ? " • Akses Lintas Timker" : ""}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <ActiveRoleSwitcher
-              roles={userRolesList}
-              activeRole={effectiveRole}
-            />
+
+            {canViewPenilaianDriveShortcut && penilaianRootDriveUrl ? (
+              <a
+                href={penilaianRootDriveUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-lg border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 flex items-center gap-1.5"
+              >
+                <span>GDrive Penilaian</span>
+              </a>
+            ) : null}
 
             {canViewVerificationBell ? (
               <button
@@ -2707,9 +4199,9 @@ export function BankDataDashboard({
               </button>
             ) : null}
           </div>
-        </div>
+        </header>
 
-        <main className="p-4 sm:p-5 space-y-5">
+        <main className="w-full max-w-7xl mx-auto p-4 sm:p-5 space-y-5">
           {canViewVerificationBell && showVerificationBellPanel ? (
             <section className="rounded-xl border border-amber-200 bg-white p-4 shadow-sm space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
@@ -2718,10 +4210,8 @@ export function BankDataDashboard({
                     Pusat Antrean Verifikasi Dokumen
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    Dipisahkan antara <strong>Verifikasi Upload</strong>{" "}
-                    (pemeriksaan dokumen masuk) dan{" "}
-                    <strong>Verifikasi Hapus</strong> (pengajuan hapus dokumen
-                    tertaut).
+                    Klik <strong>Periksa</strong> untuk membuka preview &amp;
+                    aksi verifikasi (Setujui / Revisi / Tolak).
                   </p>
                 </div>
                 <button
@@ -2750,7 +4240,7 @@ export function BankDataDashboard({
                       Tidak ada dokumen baru yang menunggu verifikasi upload.
                     </p>
                   ) : (
-                    <ul className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
+                    <ul className="space-y-1.5 max-h-48 overflow-y-auto text-xs">
                       {pendingUploadVerificationDocs.map((doc) => (
                         <li
                           key={doc.id}
@@ -2761,10 +4251,7 @@ export function BankDataDashboard({
                           </span>
                           <button
                             type="button"
-                            onClick={() => {
-                              setActiveTab("documents");
-                              setShowVerificationBellPanel(false);
-                            }}
+                            onClick={() => openVerificationModalForDoc(doc)}
                             className="shrink-0 rounded bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-900 hover:bg-sky-200 cursor-pointer"
                           >
                             Periksa
@@ -2792,7 +4279,7 @@ export function BankDataDashboard({
                       menunggu verifikasi.
                     </p>
                   ) : (
-                    <ul className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
+                    <ul className="space-y-1.5 max-h-48 overflow-y-auto text-xs">
                       {pendingDeleteVerificationDocs.map((doc) => (
                         <li
                           key={doc.id}
@@ -2803,10 +4290,7 @@ export function BankDataDashboard({
                           </span>
                           <button
                             type="button"
-                            onClick={() => {
-                              setActiveTab("documents");
-                              setShowVerificationBellPanel(false);
-                            }}
+                            onClick={() => openVerificationModalForDoc(doc)}
                             className="shrink-0 rounded bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-900 hover:bg-rose-200 cursor-pointer"
                           >
                             Tinjau Hapus
@@ -2872,50 +4356,7 @@ export function BankDataDashboard({
             </section>
           ) : null}
 
-          {previewDoc ? (
-            <section className="rounded-xl border border-teal-200 bg-white p-4 shadow-sm space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                <div>
-                  <h2 className="text-sm font-bold text-teal-950">
-                    Preview: {previewDoc.fileName || previewDoc.title}
-                  </h2>
-                  <p className="text-[11px] text-slate-500">
-                    Folder Asal:{" "}
-                    {folderPathById.get(previewDoc.folderId) ??
-                      previewDoc.folderId}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  {previewDoc.googleDriveViewLink ? (
-                    <a
-                      href={previewDoc.googleDriveViewLink}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="rounded-lg bg-teal-700 px-3 py-1 text-xs font-semibold text-white hover:bg-teal-800"
-                    >
-                      Buka di Drive
-                    </a>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => setPreviewDoc(null)}
-                    className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                  >
-                    Tutup
-                  </button>
-                </div>
-              </div>
-
-              <iframe
-                src={getDrivePreviewUrl(previewDoc.googleDriveFileId)}
-                title={`Preview ${previewDoc.fileName}`}
-                className="h-96 w-full rounded-lg border border-slate-200 bg-slate-50"
-                allow="autoplay"
-              />
-            </section>
-          ) : null}
-
-          {activeTab === "documents" ? (
+                    {activeTab === "documents" ? (
             <div className="space-y-5">
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
                 <section className="lg:col-span-5 rounded-xl border border-sky-200 border-t-4 border-t-sky-600 bg-sky-50/50 p-4 shadow-2xs space-y-3">
@@ -2925,7 +4366,7 @@ export function BankDataDashboard({
                         Cari File
                       </h2>
                       <p className="text-[11px] text-slate-600 mt-0.5">
-                        Cari dokumen lintas Timker berdasarkan nama berkas.
+                        Cari dokumen sesuai cakupan akses berdasarkan nama berkas.
                       </p>
                     </div>
                     <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-900">
@@ -2964,40 +4405,63 @@ export function BankDataDashboard({
                             Tidak ada file yang cocok.
                           </p>
                         ) : (
-                          searchedDocuments.map((doc) => (
-                            <div
-                              key={doc.id}
-                              className="py-1.5 flex items-center justify-between gap-2 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <p className="font-semibold text-slate-900 truncate">
-                                  {doc.fileName || doc.title}
-                                </p>
-                                <p className="text-[11px] text-slate-500 truncate">
-                                  {folderPathById.get(doc.folderId) ??
-                                    doc.folderId}
-                                </p>
+                          searchedDocuments.map((doc) => {
+                            const approved = isApprovedDocumentStatus(
+                              doc.effectiveStatus
+                            );
+                            return (
+                              <div
+                                key={doc.id}
+                                className="py-1.5 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-900 truncate">
+                                    {doc.fileName || doc.title}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 truncate">
+                                    {getActualMasterDataFolderPath(
+                                      doc,
+                                      folderPathById,
+                                      folderById,
+                                      rawDocById,
+                                      documents
+                                    )}
+                                  </p>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {getDriveDocPreviewHref(doc) ? (
+                                    <a
+                                      href={getDriveDocPreviewHref(doc) ?? "#"}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-800"
+                                    >
+                                      Preview
+                                    </a>
+                                  ) : null}
+                                  {getDriveDocFolderHref(doc, folderById) ? (
+                                    <a
+                                      href={getDriveDocFolderHref(doc, folderById) ?? "#"}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                    >
+                                      Folder
+                                    </a>
+                                  ) : null}
+                                  {canLinkAssessment && approved ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => openLinkFolderModal(doc)}
+                                      className="rounded-md border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                                    >
+                                      Tautkan
+                                    </button>
+                                  ) : null}
+                                </div>
                               </div>
-                              <div className="flex shrink-0 items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewDoc(doc)}
-                                  className="rounded-md bg-sky-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-800 cursor-pointer"
-                                >
-                                  Preview
-                                </button>
-                                {canLinkAssessment ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => openLinkFolderModal(doc)}
-                                    className="rounded-md border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
-                                  >
-                                    Tautkan
-                                  </button>
-                                ) : null}
-                              </div>
-                            </div>
-                          ))
+                            );
+                          })
                         )}
                       </div>
                     </div>
@@ -3015,8 +4479,9 @@ export function BankDataDashboard({
                           Upload Dokumen (MASTER DATA)
                         </h2>
                         <p className="text-[11px] text-slate-600 mt-0.5">
-                          Upload hanya pada folder TIMKER (MASTER DATA). Folder
-                          PENILAIAN hanya menerima tautan.
+                          Upload dokumen ke folder TIMKER &amp; pilih verifikator
+                          (pegawai, katim, admin). Dokumen berlaku setelah
+                          disetujui verifikator.
                         </p>
                       </div>
                       <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-900">
@@ -3059,65 +4524,199 @@ export function BankDataDashboard({
                             onChange={(e) =>
                               setUploadCreatedByLabel(e.target.value)
                             }
-                            placeholder="Contoh: Timker 1"
+                            placeholder={
+                              currentUserTimker
+                                ? `Contoh: ${currentUserTimker}`
+                                : "Contoh: Timker 5"
+                            }
                             className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs"
                           />
                         </div>
+                      </div>
+
+                      {replaceableDocs.length > 0 ? (
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Timpa Dokumen Revisi / Ditolak (Opsional)
+                          </label>
+                          <select
+                            value={replaceTargetDocId}
+                            onChange={(e) =>
+                              setReplaceTargetDocId(e.target.value)
+                            }
+                            className="mt-1 w-full rounded-lg border border-amber-300 bg-amber-50/50 px-3 py-1.5 text-xs text-slate-800"
+                          >
+                            <option value="">
+                              -- Upload sebagai dokumen baru --
+                            </option>
+                            {replaceableDocs.map((rd) => (
+                              <option key={rd.id} value={rd.id}>
+                                Ganti: {rd.fileName || rd.title} (
+                                {rd.verificationStatus.toUpperCase()})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : null}
+
+                      <div className="rounded-lg border border-emerald-200/90 bg-white/90 px-3 py-2 text-xs space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-700">
+                            Verifikator (Otomatis Timker + Bisa Pilih Lain:
+                            Pegawai / Katim / Admin)
+                          </span>
+                          <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-900">
+                            {detectedTimkerKey ?? "Timker Terkait"} •{" "}
+                            {selectedVerifierEmails.length} dipilih
+                          </span>
+                        </div>
+
+                        {eligibleVerifierUsers.length > 0 ? (
+                          <div className="max-h-28 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5">
+                            {eligibleVerifierUsers.map((vu) => {
+                              const checked = selectedVerifierEmails.includes(
+                                vu.email
+                              );
+                              const vRoles = parseUserRolesFromRow(vu).join(
+                                "/"
+                              );
+                              return (
+                                <label
+                                  key={vu.id}
+                                  className="flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      if (e.target.checked) {
+                                        setSelectedVerifierEmails((prev) =>
+                                          Array.from(new Set([...prev, vu.email]))
+                                        );
+                                      } else {
+                                        setSelectedVerifierEmails((prev) =>
+                                          prev.filter((em) => em !== vu.email)
+                                        );
+                                      }
+                                    }}
+                                  />
+                                  <span className="truncate">
+                                    <strong>{vu.name || vu.email}</strong> (
+                                    {vRoles}
+                                    {vu.timker ? ` • ${vu.timker}` : ""})
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-500">
+                            Akan diarahkan otomatis ke Katim/Verifikator sesuai
+                            Timker dokumen.
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-end gap-3">
                         <div className="flex-1 min-w-[200px]">
                           <label className="block text-xs font-semibold text-slate-700">
-                            Pilih Berkas (Maks. 25 MB)
+                            Pilih Berkas (Bisa banyak • Aman disarankan &le; 4
+                            MB)
                           </label>
                           <input
+                            ref={fileInputRef}
                             type="file"
+                            multiple
                             onChange={(e) =>
-                              handleSelectUploadFile(e.target.files?.[0] ?? null)
+                              handleSelectUploadFiles(e.target.files)
                             }
                             className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs"
-                            required
+                            required={uploadFiles.length === 0}
                           />
                         </div>
                         <button
                           type="submit"
                           disabled={
-                            busyAction || hierarchicalUploadFolders.length === 0
+                            busyAction ||
+                            hierarchicalUploadFolders.length === 0 ||
+                            uploadFiles.length === 0
                           }
                           className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
                         >
-                          Unggah Dokumen
+                          {busyAction
+                            ? "Mengunggah..."
+                            : uploadFiles.length > 1
+                              ? `Unggah (${uploadFiles.length} Berkas)`
+                              : "Unggah Dokumen"}
                         </button>
                       </div>
 
-                      {uploadFile ? (
+                      {uploadFiles.length > 0 ? (
                         <div className="rounded-lg border border-emerald-200 bg-white p-2.5 space-y-2">
-                          <div className="text-xs font-semibold text-emerald-950">
-                            Preview: {uploadFile.name} (
-                            {(uploadFile.size / 1024).toFixed(1)} KB)
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-emerald-950">
+                              Berkas Terpilih ({uploadFiles.length})
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={handleClearUploadFiles}
+                              className="text-[11px] font-semibold text-red-600 hover:underline cursor-pointer"
+                            >
+                              Hapus Semua
+                            </button>
                           </div>
-                          {preUploadUrl &&
-                          uploadFile.type.startsWith("image/") ? (
-                            <img
-                              src={preUploadUrl}
-                              alt="Preview berkas sebelum upload"
-                              className="max-h-36 rounded-lg object-contain border border-slate-200"
-                            />
-                          ) : null}
-                          {preUploadUrl &&
-                          uploadFile.type === "application/pdf" ? (
-                            <iframe
-                              src={preUploadUrl}
-                              title="Preview PDF sebelum upload"
-                              className="h-36 w-full rounded-lg border border-slate-200"
-                            />
-                          ) : null}
-                          {preUploadText ? (
-                            <pre className="max-h-28 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-2 text-[11px] text-slate-700 whitespace-pre-wrap">
-                              {preUploadText}
-                            </pre>
-                          ) : null}
+
+                          <ul className="max-h-36 overflow-y-auto divide-y divide-slate-100 text-xs">
+                            {uploadFiles.map((f, idx) => {
+                              const sizeMb = f.size / (1024 * 1024);
+                              const isOverSafe =
+                                f.size > RECOMMENDED_SAFE_UPLOAD_BYTES;
+                              return (
+                                <li
+                                  key={`${f.name}-${f.size}-${idx}`}
+                                  className="py-1.5 flex items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0 flex-1 flex items-center gap-2">
+                                    <span className="font-medium text-slate-800 truncate">
+                                      {f.name}
+                                    </span>
+                                    <span className="shrink-0 text-[10px] text-slate-500">
+                                      {sizeMb >= 1
+                                        ? `${sizeMb.toFixed(2)} MB`
+                                        : `${(f.size / 1024).toFixed(1)} KB`}
+                                    </span>
+                                    {isOverSafe ? (
+                                      <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                        &gt; 4 MB
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={busyAction}
+                                    onClick={() => handleRemoveUploadFileAt(idx)}
+                                    className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold text-slate-500 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                                    title="Keluarkan dari daftar"
+                                  >
+                                    ×
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
                         </div>
+                      ) : null}
+
+                      {oversizedUploadFiles.length > 0 ? (
+                        <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                          Terdapat{" "}
+                          <strong>{oversizedUploadFiles.length} berkas</strong>{" "}
+                          dengan ukuran di atas batas aman unggah langsung (~4
+                          MB) dan berpotensi gagal (413). Jika berkas lebih
+                          besar, silakan hubungi <strong>admin</strong> atau{" "}
+                          <strong>tim verifikator Timker masing-masing</strong>.
+                        </p>
                       ) : null}
                     </form>
                   </section>
@@ -3208,492 +4807,1305 @@ export function BankDataDashboard({
                       className="space-y-2.5 rounded-lg border border-amber-200/80 bg-white/80 p-3"
                     >
                       <p className="text-xs font-bold text-amber-950">
-                        Sinkronkan dari Google Drive
+                        Sinkronisasi Folder &amp; File dari Google Drive
                       </p>
                       <input
                         type="text"
                         value={syncRootDriveId}
                         onChange={(e) => setSyncRootDriveId(e.target.value)}
-                        placeholder="ID Folder Induk Drive (opsional)"
+                        placeholder="Root Drive Folder ID (opsional)"
                         className="w-full rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs"
                       />
-                      <div className="flex gap-2">
-                        <select
-                          value={syncCategory}
-                          onChange={(e) =>
-                            setSyncCategory(
-                              e.target.value as "master_data" | "penilaian"
-                            )
-                          }
-                          className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          <option value="master_data">master_data</option>
-                          <option value="penilaian">penilaian</option>
-                        </select>
-                        <button
-                          type="submit"
-                          disabled={busyAction}
-                          className="flex-1 rounded-lg bg-amber-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-900 disabled:opacity-50 cursor-pointer"
-                        >
-                          Sinkronkan Drive
-                        </button>
-                      </div>
+                      <select
+                        value={syncCategory}
+                        onChange={(e) =>
+                          setSyncCategory(
+                            e.target.value as "master_data" | "penilaian"
+                          )
+                        }
+                        className="w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-medium"
+                      >
+                        <option value="master_data">master_data</option>
+                        <option value="penilaian">penilaian</option>
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={busyAction}
+                        className="w-full rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        {busyAction ? "Menyinkronkan..." : "Sinkronkan Drive"}
+                      </button>
                     </form>
                   </div>
                 </section>
               ) : null}
 
-              {canLinkAssessment ? (
-                <section className="rounded-xl border border-teal-200 border-t-4 border-t-teal-600 bg-teal-50/40 p-4 shadow-2xs space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-teal-200/70 pb-2">
-                    <div>
-                      <h2 className="text-sm font-bold text-teal-950">
-                        Tautkan Folder ke Penilaian
-                      </h2>
-                      <p className="text-[11px] text-slate-600">
-                        Pilih apakah ingin menautkan{" "}
-                        <strong>foldernya saja</strong> (shortcut folder di Drive)
-                        atau <strong>seluruh file di dalamnya</strong>.
-                      </p>
-                    </div>
-                    <span className="rounded-full bg-teal-100 px-2.5 py-0.5 text-[10px] font-bold text-teal-900">
-                      TAUTAN FOLDER
-                    </span>
+              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Daftar Dokumen ({sortedDocuments.length})
+                    </h2>
+                    <p className="text-[11px] text-slate-500">
+                      Dokumen berstatus menunggu verifikasi diprioritaskan di
+                      bagian atas.
+                    </p>
                   </div>
 
-                  <form onSubmit={handleLinkFolderAction} className="space-y-3">
-                    <div className="flex flex-wrap gap-3 text-xs font-medium text-slate-700">
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="folderLinkMode"
-                          checked={folderLinkMode === "folder_shortcut"}
-                          onChange={() => setFolderLinkMode("folder_shortcut")}
-                        />
-                        <span>Foldernya saja (Shortcut Folder di Drive)</span>
-                      </label>
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="folderLinkMode"
-                          checked={folderLinkMode === "documents"}
-                          onChange={() => setFolderLinkMode("documents")}
-                        />
-                        <span>Seluruh file di dalam folder</span>
-                      </label>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                      <CascadingFolderSelect
-                        folders={uploadableFolders}
-                        value={folderLinkSourceId}
-                        onChange={setFolderLinkSourceId}
-                        label="1. Folder Sumber (Master Data)"
-                        allowEmpty
-                        emptyLabel="-- Pilih Folder Sumber --"
-                        accentRingClass="focus:border-teal-600 focus:ring-teal-600/20"
-                      />
-
-                      <CascadingFolderSelect
-                        folders={penilaianTargetFolders}
-                        value={folderLinkTargetId}
-                        onChange={setFolderLinkTargetId}
-                        label="2. Subfolder Penilaian Tujuan"
-                        allowEmpty
-                        emptyLabel="-- Pilih Subfolder Penilaian --"
-                        accentRingClass="focus:border-teal-600 focus:ring-teal-600/20"
-                      />
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      {folderLinkMode === "documents" ? (
-                        <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={folderLinkIncludeSubfolders}
-                            onChange={(e) =>
-                              setFolderLinkIncludeSubfolders(e.target.checked)
-                            }
-                          />
-                          <span>Sertakan subfolder di dalamnya</span>
-                        </label>
-                      ) : (
-                        <span className="text-[11px] text-slate-500">
-                          Membuat shortcut objek folder langsung di folder tujuan
-                          Drive.
-                        </span>
-                      )}
-
-                      <button
-                        type="submit"
-                        disabled={
-                          busyAction || !folderLinkSourceId || !folderLinkTargetId
-                        }
-                        className="rounded-lg bg-teal-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
-                      >
-                        {folderLinkMode === "folder_shortcut"
-                          ? "Tautkan Foldernya"
-                          : "Tautkan Semua File di Folder"}
-                      </button>
-                    </div>
-                  </form>
-                </section>
-              ) : null}
-
-              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-teal-950">
-                    Daftar Dokumen Terbaru ({documents.length})
-                  </h2>
-                </div>
-
-                {documents.length > 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => selectAllDocs(documents)}
-                        className="rounded border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
-                      >
-                        Pilih Semua ({documents.length})
-                      </button>
-                      <span className="font-semibold text-teal-950">
-                        {selectedDocIds.length} dipilih
-                      </span>
-                      {selectedDocIds.length > 0 ? (
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={clearSelectedDocs}
-                          className="text-[11px] font-semibold text-slate-600 underline hover:text-slate-900 cursor-pointer"
-                        >
-                          Bersihkan
-                        </button>
-                      ) : null}
-                    </div>
-
+                  <div className="flex flex-wrap items-center gap-2">
                     {selectedDocIds.length > 0 ? (
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <>
+                        <span className="rounded-full bg-teal-100 px-2.5 py-1 text-[11px] font-bold text-teal-900">
+                          {selectedDocIds.length} dipilih
+                        </span>
                         {canLinkAssessment ? (
                           <button
                             type="button"
-                            disabled={busyAction}
-                            onClick={() =>
-                              openBulkLinkModal(
-                                documents.filter((d) =>
-                                  selectedDocIds.includes(d.id)
-                                )
-                              )
-                            }
-                            className="rounded bg-teal-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 cursor-pointer"
+                            onClick={() => {
+                              const picked = sortedDocuments.filter((d) =>
+                                selectedDocIds.includes(d.id)
+                              );
+                              openBulkLinkModal(picked);
+                            }}
+                            className="rounded-lg bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-teal-800 cursor-pointer"
                           >
-                            Tautkan ({selectedDocIds.length})
+                            Tautkan Terpilih
                           </button>
                         ) : null}
-
                         {canVerifyDoc ? (
                           <>
                             <button
                               type="button"
                               disabled={busyAction}
-                              onClick={() =>
-                                handleBulkVerifySelected(
-                                  documents.filter((d) =>
-                                    selectedDocIds.includes(d.id)
-                                  ),
-                                  "verified"
-                                )
-                              }
-                              className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+                              onClick={() => {
+                                const picked = sortedDocuments.filter((d) =>
+                                  selectedDocIds.includes(d.id)
+                                );
+                                handleBulkVerifySelected(picked, "verified");
+                              }}
+                              className="rounded-lg bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
                             >
-                              Verifikasi ({selectedDocIds.length})
+                              Setujui Terpilih
                             </button>
                             <button
                               type="button"
                               disabled={busyAction}
-                              onClick={() =>
-                                handleBulkVerifySelected(
-                                  documents.filter((d) =>
-                                    selectedDocIds.includes(d.id)
-                                  ),
-                                  "revision"
-                                )
-                              }
-                              className="rounded bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 cursor-pointer"
+                              onClick={() => {
+                                const picked = sortedDocuments.filter((d) =>
+                                  selectedDocIds.includes(d.id)
+                                );
+                                handleBulkVerifySelected(picked, "revision");
+                              }}
+                              className="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
                             >
-                              Revisi ({selectedDocIds.length})
+                              Revisi Terpilih
                             </button>
                           </>
                         ) : null}
-
                         <button
                           type="button"
                           disabled={busyAction}
-                          onClick={() =>
-                            handleBulkDeleteSelected(
-                              documents.filter((d) =>
-                                selectedDocIds.includes(d.id)
-                              )
-                            )
-                          }
-                          className="rounded border border-red-300 bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 cursor-pointer"
+                          onClick={() => {
+                            const picked = sortedDocuments.filter((d) =>
+                              selectedDocIds.includes(d.id)
+                            );
+                            handleBulkDeleteSelected(picked);
+                          }}
+                          className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
                         >
-                          Hapus ({selectedDocIds.length})
+                          Hapus Terpilih
                         </button>
-                      </div>
+                        <button
+                          type="button"
+                          onClick={clearSelectedDocs}
+                          className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Batal Pilih
+                        </button>
+                      </>
+                    ) : sortedDocuments.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => selectAllDocs(sortedDocuments)}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Pilih Semua
+                      </button>
                     ) : null}
                   </div>
-                ) : null}
+                </div>
 
-                {documents.length === 0 ? (
-                  <p className="py-2 text-xs text-slate-500">
-                    Belum ada dokumen yang tercatat.
+                {sortedDocuments.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-500">
+                    Belum ada dokumen yang dapat ditampilkan pada cakupan akses
+                    ini.
                   </p>
                 ) : (
-                  <div className="space-y-1.5">
-                    {documents.map((doc) => {
-                      const parentFolder = folderById.get(doc.folderId);
-                      const driveFolderHref = getDriveFolderUrl(
-                        parentFolder?.googleDriveFolderId
-                      );
-                      const linkedTargets = getLinkedTargetsForDoc(doc.id);
-                      const docLinks = folderLinksByDocId.get(doc.id) ?? [];
-                      const isPendingUpload =
-                        (doc.verificationStatus ?? "").toLowerCase() ===
-                          "menunggu" ||
-                        (doc.verificationStatus ?? "").toLowerCase() ===
-                          "pending";
-                      const canDeleteThisDoc =
-                        isAdmin ||
-                        isKatim ||
-                        isArsiparis ||
-                        roleLower === "pegawai" ||
-                        doc.uploadedBy === currentUser.id ||
-                        doc.uploadedBy === currentUser.email;
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase text-slate-600">
+                          <th className="py-2 px-2 w-8">
+                            <input
+                              type="checkbox"
+                              checked={
+                                sortedDocuments.length > 0 &&
+                                sortedDocuments.every((d) =>
+                                  selectedDocIds.includes(d.id)
+                                )
+                              }
+                              onChange={(e) =>
+                                e.target.checked
+                                  ? selectAllDocs(sortedDocuments)
+                                  : clearSelectedDocs()
+                              }
+                              aria-label="Pilih semua dokumen"
+                            />
+                          </th>
+                          <th className="py-2 px-2.5">Berkas / Judul</th>
+                          <th className="py-2 px-2.5">Folder</th>
+                          <th className="py-2 px-2.5">Status</th>
+                          <th className="py-2 px-2.5">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {sortedDocuments.map((doc) => {
+                          const stCode = normalizeStatusCode(
+                            doc.effectiveStatus
+                          );
+                          const isFlaggedBad =
+                            stCode === "revision" || stCode === "rejected";
+                          const isVerified = stCode === "verified";
+                          const linkedTargets = getLinkedTargetsForDoc(doc.id);
 
-                      return (
-                        <div
-                          key={doc.id}
-                          className="rounded-lg border border-slate-200 px-3 py-2 space-y-1.5 hover:border-teal-300"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="min-w-0 flex-1 flex items-start gap-2.5">
-                              <input
-                                type="checkbox"
-                                checked={selectedDocIds.includes(doc.id)}
-                                onChange={() => toggleSelectDoc(doc.id)}
-                                aria-label={`Pilih ${doc.fileName || doc.title}`}
-                                className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-xs font-bold text-slate-900 truncate">
+                          return (
+                            <tr
+                              key={doc.id}
+                              className={
+                                isFlaggedBad
+                                  ? "bg-red-50/70 hover:bg-red-50"
+                                  : "hover:bg-slate-50/80"
+                              }
+                            >
+                              <td className="py-2 px-2 align-top">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedDocIds.includes(doc.id)}
+                                  onChange={() => toggleSelectDoc(doc.id)}
+                                  aria-label={`Pilih ${doc.fileName || doc.title}`}
+                                />
+                              </td>
+                              <td className="py-2 px-2.5 align-top">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`font-semibold ${
+                                      isFlaggedBad
+                                        ? "text-red-900"
+                                        : "text-slate-900"
+                                    }`}
+                                  >
                                     {doc.fileName || doc.title}
                                   </span>
-                                  <span className="shrink-0 text-[10px] text-slate-400">
-                                    {(doc.fileSizeBytes / 1024).toFixed(1)} KB
-                                  </span>
-                                  {isPendingUpload ? (
-                                    <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">
-                                      VERIFIKASI UPLOAD
+                                  {doc.isShortcut ? (
+                                    <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">
+                                      SHORTCUT
                                     </span>
                                   ) : null}
-                                  {linkedTargets.length > 0 ? (
-                                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">
-                                      Tertaut: {linkedTargets.join(", ")}
+                                  {doc.isDuplicateCopy ? (
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                      DUPLIKAT
                                     </span>
                                   ) : null}
                                   {doc.deleteRequested ? (
                                     <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-900">
-                                      VERIFIKASI HAPUS
+                                      MENUNGGU HAPUS
                                     </span>
                                   ) : null}
                                 </div>
-                                <p className="text-[11px] text-slate-500 truncate">
-                                  {folderPathById.get(doc.folderId) ??
-                                    doc.folderId}{" "}
-                                  • {doc.createdByLabel}
+                                {doc.title &&
+                                doc.fileName &&
+                                doc.title !== doc.fileName ? (
+                                  <p className="text-[11px] text-slate-500">
+                                    {doc.title}
+                                  </p>
+                                ) : null}
+                                {linkedTargets.length > 0 ? (
+                                  <p className="text-[10px] text-teal-800 mt-0.5">
+                                    Tertaut: {linkedTargets.join(", ")}
+                                  </p>
+                                ) : null}
+                                {doc.effectiveNotes ? (
+                                  <p
+                                    className={`text-[10px] mt-0.5 ${
+                                      isFlaggedBad
+                                        ? "font-medium text-red-700"
+                                        : "text-slate-500"
+                                    }`}
+                                  >
+                                    Catatan: {doc.effectiveNotes}
+                                  </p>
+                                ) : null}
+                              </td>
+                              <td className="py-2 px-2.5 align-top text-slate-600">
+                                {(() => {
+                                  const actualPath =
+                                    getActualMasterDataFolderPath(
+                                      doc,
+                                      folderPathById,
+                                      folderById,
+                                      rawDocById,
+                                      documents
+                                    );
+                                  const timkerBadge = getDocumentTimkerBadge(
+                                    doc,
+                                    actualPath,
+                                    folderById,
+                                    rawDocById,
+                                    documents
+                                  );
+                                  return (
+                                    <div className="space-y-0.5">
+                                      {timkerBadge ? (
+                                        <span className="inline-block rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-bold text-teal-900">
+                                          {timkerBadge}
+                                        </span>
+                                      ) : null}
+                                      <span
+                                        title={actualPath}
+                                        className="block max-w-[240px] truncate text-slate-700"
+                                      >
+                                        {actualPath}
+                                      </span>
+                                      <span className="block text-[10px] text-slate-400">
+                                        {(
+                                          doc.effectiveSizeBytes / 1024
+                                        ).toFixed(1)}{" "}
+                                        KB
+                                      </span>
+                                    </div>
+                                  );
+                                })()}
+                              </td>
+                              <td className="py-2 px-2.5 align-top">
+                                <span
+                                  className={`inline-block rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                    isVerified
+                                      ? "bg-emerald-100 text-emerald-900"
+                                      : isFlaggedBad
+                                        ? "bg-red-600 text-white"
+                                        : "bg-amber-100 text-amber-900"
+                                  }`}
+                                >
+                                  {doc.effectiveStatus}
+                                </span>
+                              </td>
+                              <td className="py-2 px-2.5 align-top">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {getDriveDocPreviewHref(doc) ? (
+                                    <a
+                                      href={getDriveDocPreviewHref(doc) ?? "#"}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                    >
+                                      Preview
+                                    </a>
+                                  ) : null}
+                                  {getDriveDocFolderHref(doc, folderById) ? (
+                                    <a
+                                      href={getDriveDocFolderHref(doc, folderById) ?? "#"}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                    >
+                                      Folder
+                                    </a>
+                                  ) : null}
+                                  {canUserVerifySpecificDoc(doc) ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openVerificationModalForDoc(doc)
+                                      }
+                                      className="rounded bg-sky-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-800 cursor-pointer"
+                                    >
+                                      Verifikasi
+                                    </button>
+                                  ) : null}
+                                  {canLinkAssessment && isVerified ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => openLinkFolderModal(doc)}
+                                      className="rounded bg-teal-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 cursor-pointer"
+                                    >
+                                      Tautkan
+                                    </button>
+                                  ) : null}
+                                  {doc.deleteRequested ? (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() =>
+                                        handleCancelDeleteRequest(doc)
+                                      }
+                                      className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                    >
+                                      Batal Hapus
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() => handleDeleteDocument(doc)}
+                                      className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                                    >
+                                      Hapus
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </div>
+          ) : null}
+
+          {activeTab === "folder_explorer" ? (
+            <div className="space-y-5">
+              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Pilih Timker (1–6)
+                    </h2>
+                    <p className="text-[11px] text-slate-500">
+                      Klik kartu Timker untuk membuka pohon folder &amp;
+                      subfolder SOP beserta isinya.
+                    </p>
+                  </div>
+                  {selectedTimkerId ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedTimkerId("");
+                        setExplorerFolderId("");
+                      }}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Reset Pilihan Timker
+                    </button>
+                  ) : null}
+                </div>
+
+                {timkerCards.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Folder Timker belum tersinkronkan. Gunakan menu Kelola
+                    Folder / Sinkronkan Drive.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                    {timkerCards.map((tk) => {
+                      const active = selectedTimkerId === tk.id;
+                      const count = docCountByFolder.get(tk.id) ?? 0;
+                      return (
+                        <button
+                          key={tk.id}
+                          type="button"
+                          onClick={() => handleSelectTimkerCard(tk.id)}
+                          className={`rounded-xl border p-3 text-left transition cursor-pointer ${
+                            active
+                              ? "border-teal-700 bg-teal-50 ring-2 ring-teal-600/20"
+                              : "border-slate-200 bg-slate-50/60 hover:border-teal-400 hover:bg-white"
+                          }`}
+                        >
+                          <div className="text-xs font-bold text-teal-950 truncate">
+                            {tk.name}
+                          </div>
+                          <div className="mt-1 text-[11px] text-slate-500">
+                            {count} item terkait
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                <section className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-2.5">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                      Struktur Folder
+                    </h3>
+                    <span className="text-[11px] text-slate-400">
+                      {folders.length} folder
+                    </span>
+                  </div>
+
+                  <div className="max-h-[480px] overflow-y-auto pr-1">
+                    <FolderTreeBranch
+                      parentId={selectedTimkerId || null}
+                      childrenByParent={childrenByParentAll}
+                      selectedFolderId={explorerFolderId}
+                      onSelectFolder={(id) => {
+                        setExplorerFolderId(id);
+                        setExpandedExplorerLinkDocId(null);
+                      }}
+                      docCountByFolder={docCountByFolder}
+                      expandedIds={expandedFolderIds}
+                      onToggleExpand={handleToggleExpandFolder}
+                    />
+                  </div>
+                </section>
+
+                <section className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-slate-900 truncate">
+                        {explorerFolderId
+                          ? (folderPathById.get(explorerFolderId) ??
+                            folderById.get(explorerFolderId)?.name ??
+                            "Folder")
+                          : "Pilih folder di sebelah kiri"}
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        {explorerDocs.length} dokumen ditemukan (termasuk
+                        subfolder)
+                      </p>
+                    </div>
+
+                    {explorerFolderId &&
+                    getDriveFolderUrl(
+                      folderById.get(explorerFolderId)?.googleDriveFolderId
+                    ) ? (
+                      <a
+                        href={
+                          getDriveFolderUrl(
+                            folderById.get(explorerFolderId)
+                              ?.googleDriveFolderId
+                          ) ?? "#"
+                        }
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-900 hover:bg-teal-100"
+                      >
+                        Buka Folder di Drive
+                      </a>
+                    ) : null}
+                  </div>
+
+                  {!explorerFolderId ? (
+                    <p className="py-8 text-center text-xs text-slate-500">
+                      Pilih kartu Timker atau klik salah satu folder pada pohon
+                      folder untuk melihat dokumen di dalamnya.
+                    </p>
+                  ) : explorerDocs.length === 0 ? (
+                    <p className="py-8 text-center text-xs text-slate-500">
+                      Tidak ada dokumen di dalam folder atau subfolder ini.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 max-h-[480px] overflow-y-auto">
+                      {explorerDocs.map((doc) => {
+                        const isApproved = isApprovedDocumentStatus(
+                          doc.effectiveStatus
+                        );
+                        const isLinkExpanded =
+                          expandedExplorerLinkDocId === doc.id;
+                        const docFolderPath =
+                          folderPathById.get(doc.folderId) ??
+                          folderById.get(doc.folderId)?.name ??
+                          doc.folderId;
+
+                        return (
+                          <div key={doc.id} className="py-2.5 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-semibold text-slate-900 truncate">
+                                  {doc.fileName || doc.title}
                                 </p>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {docFolderPath} •{" "}
+                                  {(doc.effectiveSizeBytes / 1024).toFixed(1)}{" "}
+                                  KB
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                {getDriveDocPreviewHref(doc) ? (
+                                  <a
+                                    href={getDriveDocPreviewHref(doc) ?? "#"}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="rounded-lg bg-teal-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-800"
+                                  >
+                                    Preview
+                                  </a>
+                                ) : null}
+                                {getDriveDocFolderHref(doc, folderById) ? (
+                                  <a
+                                    href={getDriveDocFolderHref(doc, folderById) ?? "#"}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                  >
+                                    Folder
+                                  </a>
+                                ) : null}
+                                {canLinkAssessment && isApproved ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedExplorerLinkDocId(
+                                        isLinkExpanded ? null : doc.id
+                                      )
+                                    }
+                                    className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                                  >
+                                    {isLinkExpanded ? "Tutup Tautan" : "Tautkan"}
+                                  </button>
+                                ) : null}
                               </div>
                             </div>
 
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <span
-                                className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
-                                  doc.verificationStatus === "verified"
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : doc.verificationStatus === "revision"
-                                      ? "bg-amber-100 text-amber-800"
-                                      : doc.verificationStatus === "rejected"
-                                        ? "bg-red-100 text-red-800"
-                                        : "bg-slate-100 text-slate-700"
-                                }`}
-                              >
-                                {doc.verificationStatus}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setPreviewDoc(doc)}
-                                className="rounded bg-teal-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 cursor-pointer"
-                              >
-                                Preview
-                              </button>
-                              {canLinkAssessment ? (
+                            {isLinkExpanded ? (
+                              <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-medium text-teal-950">
+                                  Tautkan shortcut dokumen ini ke subfolder
+                                  penilaian:
+                                </span>
                                 <button
                                   type="button"
                                   onClick={() => openLinkFolderModal(doc)}
-                                  className="rounded border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                                  className="rounded-lg bg-teal-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 cursor-pointer"
                                 >
-                                  Tautkan
-                                </button>
-                              ) : null}
-                              {isAdmin && driveFolderHref ? (
-                                <a
-                                  href={driveFolderHref}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="rounded border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                                >
-                                  Drive
-                                </a>
-                              ) : null}
-                              {canDeleteThisDoc ? (
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => handleDeleteDocument(doc)}
-                                  className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
-                                >
-                                  {linkedTargets.length > 0 && !isAdmin
-                                    ? "Ajukan Hapus"
-                                    : "Hapus"}
-                                </button>
-                              ) : null}
-                            </div>
-                          </div>
-
-                          {docLinks.length > 0 && canLinkAssessment ? (
-                            <div className="pt-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedLinkDocId((prev) =>
-                                    prev === doc.id ? null : doc.id
-                                  )
-                                }
-                                className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100 cursor-pointer"
-                              >
-                                <span>Tautan ({docLinks.length})</span>
-                                <span>
-                                  {expandedLinkDocId === doc.id ? "▴" : "▾"}
-                                </span>
-                              </button>
-
-                              {expandedLinkDocId === doc.id ? (
-                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px]">
-                                  {docLinks.map((fl) => (
-                                    <span
-                                      key={fl.id}
-                                      className="inline-flex items-center gap-1 rounded bg-white border border-slate-200 px-2 py-0.5 text-slate-800"
-                                    >
-                                      <span>
-                                        {folderPathById.get(fl.targetFolderId) ??
-                                          fl.targetFolderId}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        disabled={busyAction}
-                                        onClick={() => handleUnlinkFolderLink(fl)}
-                                        className="font-bold text-red-600 hover:text-red-800 cursor-pointer"
-                                        title="Tarik tautan"
-                                      >
-                                        ×
-                                      </button>
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : null}
-                            </div>
-                          ) : null}
-
-                          {doc.deleteRequested && (isAdmin || isKatim) ? (
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-[11px]">
-                              <span className="font-medium text-rose-950">
-                                [Verifikasi Hapus] Dokumen tertaut (
-                                {linkedTargets.join(", ")}) diajukan oleh{" "}
-                                {doc.deleteRequestedBy || "pengguna"}.
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                {isAdmin ? (
-                                  <button
-                                    type="button"
-                                    disabled={busyAction}
-                                    onClick={() =>
-                                      handleDeleteDocument(doc, {
-                                        forceConfirmDelete: true,
-                                      })
-                                    }
-                                    className="rounded bg-red-700 px-2.5 py-1 font-semibold text-white hover:bg-red-800 cursor-pointer"
-                                  >
-                                    Verifikasi &amp; Hapus
-                                  </button>
-                                ) : null}
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => handleCancelDeleteRequest(doc)}
-                                  className="rounded border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                                >
-                                  Batalkan Hapus
+                                  Pilih Subfolder Penilaian
                                 </button>
                               </div>
-                            </div>
-                          ) : null}
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </div>
+            </div>
+          ) : null}
 
-                          {canVerifyDoc ? (
-                            <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-1.5">
+          {activeTab === "register" ? (
+            <RegisterExportPanel
+              folders={folders}
+              documents={visibleDocuments}
+              folderPathById={folderPathById}
+            />
+          ) : null}
+
+          {activeTab === "locked_folders" && canViewLockedFolders ? (
+            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Folder Terkunci ({lockedFolders.length})
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Folder yang ditandai terkunci untuk menjaga kestabilan arsip
+                  atau struktur penilaian.
+                </p>
+              </div>
+
+              {lockedFolders.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">
+                  Tidak ada folder yang terkunci saat ini.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 text-xs">
+                  {lockedFolders.map((lf) => (
+                    <div
+                      key={lf.id}
+                      className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div>
+                        <p className="font-semibold text-slate-900">
+                          🔒 {lf.pathLabel}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Kategori: {lf.category}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {canViewArchived ? (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() =>
+                              handleArchiveFolderTree({
+                                id: lf.id,
+                                name: lf.name,
+                                category: lf.category,
+                                parentId: lf.parentId,
+                                googleDriveFolderId: "",
+                                isLocked: 1,
+                                createdBy: "",
+                                createdAt: "",
+                              })
+                            }
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                          >
+                            Arsipkan
+                          </button>
+                        ) : null}
+                        {canManageFolders ? (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() =>
+                              handleToggleLockFolder({
+                                id: lf.id,
+                                name: lf.name,
+                                category: lf.category,
+                                parentId: lf.parentId,
+                                googleDriveFolderId: "",
+                                isLocked: 1,
+                                createdBy: "",
+                                createdAt: "",
+                              })
+                            }
+                            className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                          >
+                            Buka Kunci
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : null}
+
+          {confirmPermanentFolder && canPermanentDelete ? (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+              <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-5 shadow-2xl space-y-4">
+                <div className="space-y-1">
+                  <span className="inline-block rounded bg-red-100 px-2 py-0.5 text-[10px] font-bold uppercase text-red-900">
+                    KONFIRMASI HAPUS PERMANEN (KHUSUS ADMIN)
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-950">
+                    Hapus permanen folder &ldquo;{confirmPermanentFolder.name}&rdquo;?
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    Seluruh subfolder turunan dan dokumen di dalam folder ini
+                    akan dihapus permanen dari database dan tidak dapat
+                    dikembalikan.
+                  </p>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => setConfirmPermanentFolder(null)}
+                    className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      handlePermanentDeleteFolderTree(confirmPermanentFolder)
+                    }
+                    className="rounded-lg bg-red-700 px-4 py-2 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {busyAction ? "Menghapus..." : "Ya, Hapus Permanen"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {activeTab === "archived" && canViewArchived ? (
+            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Arsip Folder &amp; Dokumen ({archivedFoldersList.length} folder)
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Dapat dilihat oleh <strong>Admin</strong> dan{" "}
+                    <strong>Katim</strong>. Penghapusan permanen hanya tersedia
+                    untuk <strong>Admin</strong>.
+                  </p>
+                </div>
+              </div>
+
+              {archivedFoldersList.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">
+                  Belum ada folder yang masuk ke daftar Arsip.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-200 text-xs">
+                  {archivedFoldersList.map((af) => {
+                    const subtreeIds = collectClientSubtreeIds(af.id);
+                    const subtreeSet = new Set(subtreeIds);
+                    const docsInside = documents.filter((d) =>
+                      subtreeSet.has(d.folderId)
+                    );
+                    const subfoldersInside = folders.filter(
+                      (f) => f.id !== af.id && subtreeSet.has(f.id)
+                    );
+
+                    return (
+                      <div key={af.id} className="py-3 space-y-2.5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-slate-900">
+                                📦 {af.name}
+                              </span>
+                              <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                ARSIP
+                              </span>
+                              <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                {subfoldersInside.length} subfolder •{" "}
+                                {docsInside.length} dokumen
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              Jalur asal:{" "}
+                              {folderPathById.get(af.id) ?? af.name}
+                              {af.archivedBy ? ` • Diarsipkan oleh: ${af.archivedBy}` : ""}
+                              {af.archivedAt
+                                ? ` • ${new Date(af.archivedAt).toLocaleString("id-ID")}`
+                                : ""}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => handleRestoreFolderTree(af)}
+                              className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                            >
+                              Pulihkan
+                            </button>
+                            {canPermanentDelete ? (
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => setConfirmPermanentFolder(af)}
+                                className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                              >
+                                Hapus Permanen
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        {docsInside.length > 0 ? (
+                          <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-2.5 space-y-1">
+                            <p className="text-[11px] font-semibold text-slate-700">
+                              Isi dokumen terarsip ({docsInside.length}):
+                            </p>
+                            <ul className="space-y-1 text-[11px] text-slate-600 max-h-40 overflow-y-auto">
+                              {docsInside.map((doc) => (
+                                <li
+                                  key={doc.id}
+                                  className="flex items-center justify-between gap-2"
+                                >
+                                  <span className="truncate">
+                                    📄 {doc.fileName || doc.title}
+                                  </span>
+                                  <span className="shrink-0 text-[10px] text-slate-400">
+                                    {(doc.folderId === af.id
+                                      ? af.name
+                                      : folderById.get(doc.folderId)?.name) ??
+                                      ""}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : null}
+
+          {activeTab === "assessments" && canViewAssessmentMenu ? (
+            <div className="space-y-5">
+              <section className="rounded-xl border border-teal-200 bg-white p-4 shadow-2xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                  <div>
+                    <h2 className="text-sm font-bold text-teal-950">
+                      Penautan Folder / Dokumen ke Subfolder PENILAIAN
+                    </h2>
+                    <p className="text-[11px] text-slate-500">
+                      Buat shortcut folder penuh atau tautkan dokumen
+                      terverifikasi dari folder MASTER DATA ke subfolder
+                      PENILAIAN.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={handleRefreshPenilaianFromDrive}
+                    className="rounded-lg border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    {busyAction ? "Menyinkronkan..." : "Sinkronkan Drive"}
+                  </button>
+                </div>
+
+                <form onSubmit={handleLinkFolderAction} className="space-y-4">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFolderLinkMode("folder_shortcut")}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        folderLinkMode === "folder_shortcut"
+                          ? "bg-teal-700 text-white"
+                          : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      Shortcut Folder Penuh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFolderLinkMode("documents")}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        folderLinkMode === "documents"
+                          ? "bg-teal-700 text-white"
+                          : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      Tautkan Isi Dokumen Terverifikasi
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <CascadingFolderSelect
+                      folders={uploadableFolders}
+                      value={folderLinkSourceId}
+                      onChange={setFolderLinkSourceId}
+                      label="Folder Sumber (MASTER DATA)"
+                      allowEmpty
+                      emptyLabel="-- Pilih Folder Sumber --"
+                      emptyStateText="Belum ada folder sumber tersedia."
+                    />
+
+                    <CascadingFolderSelect
+                      folders={penilaianTargetFolders}
+                      value={folderLinkTargetId}
+                      onChange={setFolderLinkTargetId}
+                      label="Subfolder Tujuan (PENILAIAN)"
+                      allowEmpty
+                      emptyLabel="-- Pilih Subfolder Penilaian --"
+                      emptyStateText="Belum ada subfolder penilaian tersedia."
+                    />
+                  </div>
+
+                  {folderLinkMode === "documents" ? (
+                    <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={folderLinkIncludeSubfolders}
+                        onChange={(e) =>
+                          setFolderLinkIncludeSubfolders(e.target.checked)
+                        }
+                      />
+                      <span>
+                        Sertakan dokumen terverifikasi di seluruh subfolder
+                        sumber
+                      </span>
+                    </label>
+                  ) : null}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={
+                        busyAction ||
+                        !folderLinkSourceId ||
+                        !folderLinkTargetId
+                      }
+                      className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {folderLinkMode === "folder_shortcut"
+                        ? "Buat Shortcut Folder"
+                        : "Tautkan Dokumen Terverifikasi"}
+                    </button>
+                  </div>
+                </form>
+
+                <div className="pt-2 border-t border-slate-100 space-y-3">
+                  <p className="text-xs font-bold text-slate-800">
+                    Kategori Penilaian Cepat
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {mainPenilaianButtons.map((catName) => {
+                      const active =
+                        activePenilaianSubfolder?.toLowerCase() ===
+                        catName.toLowerCase();
+                      return (
+                        <button
+                          key={catName}
+                          type="button"
+                          onClick={() => handleSelectMainPenilaian(catName)}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                            active
+                              ? "bg-teal-800 text-white"
+                              : "border border-slate-300 bg-slate-50 text-slate-800 hover:bg-teal-50"
+                          }`}
+                        >
+                          {catName}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {activePenilaianSubfolder ? (
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-12 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                      <div className="md:col-span-5 space-y-1.5">
+                        <p className="text-xs font-bold text-slate-800">
+                          Struktur {activePenilaianSubfolder}
+                        </p>
+                        {selectedPenilaianCategoryRoot ? (
+                          <FolderTreeBranch
+                            parentId={selectedPenilaianCategoryRoot.parentId}
+                            childrenByParent={childrenByParentAll}
+                            selectedFolderId={selectedPenilaianNodeId}
+                            onSelectFolder={(id) => setSelectedPenilaianNodeId(id)}
+                            docCountByFolder={docCountByFolder}
+                            expandedIds={expandedPenilaianFolderIds}
+                            onToggleExpand={handleToggleExpandPenilaianFolder}
+                          />
+                        ) : (
+                          <p className="text-xs text-slate-500">
+                            Folder kategori {activePenilaianSubfolder} belum
+                            tersedia di struktur Drive.
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="md:col-span-7 space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+                        <p className="text-xs font-bold text-slate-900">
+                          Dokumen Tertaut ({activePenilaianFolderDocs.length})
+                        </p>
+                        {activePenilaianFolderDocs.length === 0 ? (
+                          <p className="text-xs text-slate-500">
+                            Belum ada dokumen tertaut pada folder penilaian yang
+                            dipilih.
+                          </p>
+                        ) : (
+                          <ul className="divide-y divide-slate-100 text-xs">
+                            {activePenilaianFolderDocs.map((d) => (
+                              <li
+                                key={d.id}
+                                className="py-1.5 flex items-center justify-between gap-2"
+                              >
+                                <span className="truncate font-medium text-slate-800">
+                                  {d.fileName || d.title}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {getLkeShortcutPreviewHref(d) ? (
+                                    <a
+                                      href={getLkeShortcutPreviewHref(d) ?? "#"}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded bg-teal-700 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-teal-800"
+                                      title="Preview file shortcut di Google Drive"
+                                    >
+                                      Preview
+                                    </a>
+                                  ) : null}
+                                  {getLkeShortcutFolderHref(
+                                    d,
+                                    selectedPenilaianNodeId
+                                      ? folderById.get(selectedPenilaianNodeId)
+                                      : selectedPenilaianCategoryRoot,
+                                    folderById
+                                  ) ? (
+                                    <a
+                                      href={
+                                        getLkeShortcutFolderHref(
+                                          d,
+                                          selectedPenilaianNodeId
+                                            ? folderById.get(selectedPenilaianNodeId)
+                                            : selectedPenilaianCategoryRoot,
+                                          folderById
+                                        ) ?? "#"
+                                      }
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                      title="Buka folder tempat shortcut berada"
+                                    >
+                                      Folder
+                                    </a>
+                                  ) : null}
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-4">
+                <div className="border-b border-slate-100 pb-2.5">
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Butir Penilaian LKE ({filteredLkeAssessments.length})
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Tautkan dokumen terverifikasi ke butir LKE atau catat
+                    evaluasi skor/status.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  <select
+                    value={lkeKategoriFilter}
+                    onChange={(e) => {
+                      setLkeKategoriFilter(e.target.value);
+                      setLkeKomponenFilter("");
+                      setLkeSubKomponenFilter("");
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="">-- Semua Kategori LKE --</option>
+                    {lkeKategoriOptions.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={lkeKomponenFilter}
+                    onChange={(e) => {
+                      setLkeKomponenFilter(e.target.value);
+                      setLkeSubKomponenFilter("");
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="">-- Semua Komponen --</option>
+                    {lkeKomponenOptions.map((comp) => (
+                      <option key={comp} value={comp}>
+                        {comp}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={lkeSubKomponenFilter}
+                    onChange={(e) => setLkeSubKomponenFilter(e.target.value)}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="">-- Semua Subkomponen --</option>
+                    {lkeSubKomponenOptions.map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
+                      </option>
+                    ))}
+                  </select>
+
+                  <input
+                    type="text"
+                    value={lkeSearchQuery}
+                    onChange={(e) => setLkeSearchQuery(e.target.value)}
+                    placeholder="Cari kode / uraian butir..."
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                  />
+                </div>
+
+                {canLinkAssessment ? (
+                  <form
+                    onSubmit={handleLinkAssessments}
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-end justify-between gap-2">
+                      <div className="flex-1 min-w-[220px]">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Dokumen Terverifikasi untuk Ditautkan ke Butir LKE
+                        </label>
+                        <select
+                          value={selectedDocForLink}
+                          onChange={(e) =>
+                            setSelectedDocForLink(e.target.value)
+                          }
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="">-- Pilih Dokumen --</option>
+                          {sortedDocuments
+                            .filter((d) =>
+                              isApprovedDocumentStatus(d.effectiveStatus)
+                            )
+                            .map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.fileName || d.title}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={
+                          busyAction ||
+                          !selectedDocForLink ||
+                          selectedAssessmentIds.length === 0
+                        }
+                        className="rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        Tautkan ({selectedAssessmentIds.length} Butir)
+                      </button>
+                    </div>
+                  </form>
+                ) : null}
+
+                {filteredLkeAssessments.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-500">
+                    Tidak ada butir penilaian LKE yang sesuai filter.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {filteredLkeAssessments.map((item) => {
+                      const checked = selectedAssessmentIds.includes(item.id);
+                      const attachedDocs =
+                        linkedDocsByAssessment.get(item.id) ?? [];
+
+                      return (
+                        <div key={item.id} className="py-3 space-y-2 text-xs">
+                          <div className="flex items-start justify-between gap-3">
+                            <label className="flex items-start gap-2.5 cursor-pointer flex-1">
+                              {canLinkAssessment ? (
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedAssessmentIds((prev) =>
+                                        Array.from(new Set([...prev, item.id]))
+                                      );
+                                    } else {
+                                      setSelectedAssessmentIds((prev) =>
+                                        prev.filter((id) => id !== item.id)
+                                      );
+                                    }
+                                  }}
+                                  className="mt-0.5"
+                                />
+                              ) : null}
+                              <div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                    {item.code}
+                                  </span>
+                                  <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-bold text-teal-900">
+                                    {item.category}
+                                  </span>
+                                  <span className="font-semibold text-slate-900">
+                                    {item.title}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                  {item.component
+                                    ? `Komponen: ${item.component}`
+                                    : ""}
+                                  {item.subComponent
+                                    ? ` • Subkomponen: ${item.subComponent}`
+                                    : ""}{" "}
+                                  • Skor Maks: {item.maxScore}
+                                </p>
+                                {attachedDocs.length > 0 ? (
+                                  <p className="text-[11px] text-teal-800 mt-0.5">
+                                    Bukti tertaut:{" "}
+                                    {attachedDocs
+                                      .map((ad) => ad.fileName || ad.title)
+                                      .join(", ")}
+                                  </p>
+                                ) : null}
+                              </div>
+                            </label>
+                          </div>
+
+                          {canManageAssessments ? (
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pl-6">
                               <input
-                                type="text"
-                                value={verifyNotesMap[doc.id] ?? ""}
+                                type="number"
+                                step="any"
+                                value={
+                                  evalScoreMap[item.id] !== undefined
+                                    ? evalScoreMap[item.id]
+                                    : item.currentScore !== null
+                                      ? String(item.currentScore)
+                                      : ""
+                                }
                                 onChange={(e) =>
-                                  setVerifyNotesMap((prev) => ({
+                                  setEvalScoreMap((prev) => ({
                                     ...prev,
-                                    [doc.id]: e.target.value,
+                                    [item.id]: e.target.value,
                                   }))
                                 }
-                                placeholder="Catatan pemeriksaan upload"
-                                className="min-w-[160px] flex-1 rounded border border-slate-300 px-2 py-1 text-[11px]"
+                                placeholder="Skor"
+                                className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
+                              />
+                              <select
+                                value={
+                                  evalStatusMap[item.id] ??
+                                  item.assessmentStatus
+                                }
+                                onChange={(e) =>
+                                  setEvalStatusMap((prev) => ({
+                                    ...prev,
+                                    [item.id]: e.target.value,
+                                  }))
+                                }
+                                className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                              >
+                                <option value="BELUM_DINILAI">
+                                  BELUM_DINILAI
+                                </option>
+                                <option value="TERPENUHI">TERPENUHI</option>
+                                <option value="SEBAGIAN">SEBAGIAN</option>
+                                <option value="TIDAK_TERPENUHI">
+                                  TIDAK_TERPENUHI
+                                </option>
+                              </select>
+                              <input
+                                type="text"
+                                value={
+                                  evalNotesMap[item.id] !== undefined
+                                    ? evalNotesMap[item.id]
+                                    : (item.evaluatorNotes ?? "")
+                                }
+                                onChange={(e) =>
+                                  setEvalNotesMap((prev) => ({
+                                    ...prev,
+                                    [item.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Catatan penilai"
+                                className="sm:col-span-5 rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
                               />
                               <button
                                 type="button"
                                 disabled={busyAction}
-                                onClick={() =>
-                                  handleVerifyDocument(doc.id, "verified")
-                                }
-                                className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+                                onClick={() => handleEvaluateAssessment(item)}
+                                className="sm:col-span-2 rounded-lg bg-slate-800 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-50 cursor-pointer"
                               >
-                                Verifikasi
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() =>
-                                  handleVerifyDocument(doc.id, "revision")
-                                }
-                                className="rounded bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 cursor-pointer"
-                              >
-                                Revisi
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() =>
-                                  handleVerifyDocument(doc.id, "rejected")
-                                }
-                                className="rounded bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 cursor-pointer"
-                              >
-                                Tolak
+                                Simpan
                               </button>
                             </div>
                           ) : null}
@@ -3706,566 +6118,16 @@ export function BankDataDashboard({
             </div>
           ) : null}
 
-          {activeTab === "folder_explorer" ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                {timkerCards.map((tk, index) => {
-                  const isActiveCard = selectedTimkerId === tk.id;
-                  const numMatch = tk.name.match(/\b([1-6])\b/);
-                  const badgeNum = numMatch ? numMatch[1] : String(index + 1);
-
-                  const subtree = new Set<string>([tk.id]);
-                  let growing = true;
-                  while (growing) {
-                    growing = false;
-                    for (const f of folders) {
-                      if (
-                        !subtree.has(f.id) &&
-                        f.parentId &&
-                        subtree.has(f.parentId)
-                      ) {
-                        subtree.add(f.id);
-                        growing = true;
-                      }
-                    }
-                  }
-                  const totalDocsInTimker = documents.filter((d) =>
-                    subtree.has(d.folderId)
-                  ).length;
-
-                  return (
-                    <button
-                      key={tk.id}
-                      type="button"
-                      onClick={() => handleSelectTimkerCard(tk.id)}
-                      className={`rounded-xl border p-3.5 text-left transition cursor-pointer shadow-2xs flex flex-col justify-between min-h-[124px] ${
-                        isActiveCard
-                          ? "border-teal-700 bg-teal-700 text-white"
-                          : "border-slate-200 bg-white text-slate-900 hover:border-teal-400"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold truncate">
-                          {tk.name}
-                        </span>
-                        <span
-                          aria-hidden="true"
-                          className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold tracking-tight ${
-                            isActiveCard
-                              ? "bg-white/20 text-white ring-1 ring-white/40"
-                              : "bg-teal-50 text-teal-800 ring-1 ring-teal-200"
-                          }`}
-                        >
-                          {badgeNum}
-                        </span>
-                      </div>
-
-                      <div className="my-2 text-center">
-                        <div
-                          className={`text-2xl font-extrabold leading-none ${
-                            isActiveCard ? "text-white" : "text-teal-800"
-                          }`}
-                        >
-                          {totalDocsInTimker}
-                        </div>
-                        <div
-                          className={`mt-1 text-[11px] font-medium ${
-                            isActiveCard ? "text-teal-100" : "text-slate-500"
-                          }`}
-                        >
-                          dokumen / file
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {selectedTimkerId ? (
-                <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                    <div>
-                      <h2 className="text-sm font-bold text-teal-950">
-                        Jelajah Folder —{" "}
-                        {folderById.get(selectedTimkerId)?.name ?? ""}
-                      </h2>
-                      <p className="text-[11px] text-slate-500">
-                        Folder aktif:{" "}
-                        <span className="font-semibold text-slate-800">
-                          {folderPathById.get(explorerFolderId) ?? ""}
-                        </span>
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedTimkerId("");
-                        setExplorerFolderId("");
-                      }}
-                      className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-                    >
-                      Tutup Jelajah
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-                    <div className="lg:col-span-4 rounded-lg border border-slate-200 bg-slate-50/50 p-3 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-teal-950">
-                          Struktur Folder &amp; Subfolder
-                        </span>
-                        <span className="text-[10px] text-slate-500">
-                          Klik &gt; / &lt;
-                        </span>
-                      </div>
-                      <FolderTreeBranch
-                        parentId={selectedTimkerId}
-                        childrenByParent={childrenByParentAll}
-                        selectedFolderId={explorerFolderId}
-                        onSelectFolder={setExplorerFolderId}
-                        docCountByFolder={docCountByFolder}
-                        expandedIds={expandedFolderIds}
-                        onToggleExpand={handleToggleExpandFolder}
-                      />
-                    </div>
-
-                    <div className="lg:col-span-8 space-y-2.5">
-                      <div className="text-xs font-bold text-teal-950">
-                        Dokumen di Folder Terpilih ({explorerDocs.length})
-                      </div>
-
-                      {explorerDocs.length > 0 ? (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={busyAction}
-                              onClick={() => selectAllDocs(explorerDocs)}
-                              className="rounded border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
-                            >
-                              Pilih Semua ({explorerDocs.length})
-                            </button>
-                            <span className="font-semibold text-teal-950">
-                              {selectedDocIds.length} dipilih
-                            </span>
-                            {selectedDocIds.length > 0 ? (
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={clearSelectedDocs}
-                                className="text-[11px] font-semibold text-slate-600 underline hover:text-slate-900 cursor-pointer"
-                              >
-                                Bersihkan
-                              </button>
-                            ) : null}
-                          </div>
-
-                          {selectedDocIds.length > 0 ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {canLinkAssessment ? (
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() =>
-                                    openBulkLinkModal(
-                                      explorerDocs.filter((d) =>
-                                        selectedDocIds.includes(d.id)
-                                      )
-                                    )
-                                  }
-                                  className="rounded bg-teal-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 cursor-pointer"
-                                >
-                                  Tautkan ({selectedDocIds.length})
-                                </button>
-                              ) : null}
-
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() =>
-                                  handleBulkDeleteSelected(
-                                    explorerDocs.filter((d) =>
-                                      selectedDocIds.includes(d.id)
-                                    )
-                                  )
-                                }
-                                className="rounded border border-red-300 bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 cursor-pointer"
-                              >
-                                Hapus ({selectedDocIds.length})
-                              </button>
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-
-                      {explorerDocs.length === 0 ? (
-                        <p className="rounded-lg border border-dashed border-slate-200 p-4 text-xs text-slate-500">
-                          Tidak ada dokumen pada folder/subfolder ini.
-                        </p>
-                      ) : (
-                        <div className="space-y-1.5">
-                          {explorerDocs.map((doc) => {
-                            const parentFolder = folderById.get(doc.folderId);
-                            const driveFolderHref = getDriveFolderUrl(
-                              parentFolder?.googleDriveFolderId
-                            );
-                            const linkedTargets = getLinkedTargetsForDoc(doc.id);
-                            const canDeleteThisDoc =
-                              isAdmin ||
-                              isKatim ||
-                              isArsiparis ||
-                              roleLower === "pegawai" ||
-                              doc.uploadedBy === currentUser.id ||
-                              doc.uploadedBy === currentUser.email;
-
-                            return (
-                              <div
-                                key={doc.id}
-                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 hover:border-teal-300"
-                              >
-                                <div className="min-w-0 flex-1 flex items-center gap-2">
-                                  <input
-                                    type="checkbox"
-                                    checked={selectedDocIds.includes(doc.id)}
-                                    onChange={() => toggleSelectDoc(doc.id)}
-                                    aria-label={`Pilih ${doc.fileName || doc.title}`}
-                                    className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer"
-                                  />
-                                  <span className="shrink-0 rounded bg-teal-50 px-2 py-0.5 text-[10px] font-bold uppercase text-teal-900">
-                                    {doc.verificationStatus}
-                                  </span>
-                                  <span className="text-xs font-semibold text-slate-900 truncate">
-                                    {doc.fileName || doc.title}
-                                  </span>
-                                  <span className="shrink-0 text-[11px] text-slate-400">
-                                    {(doc.fileSizeBytes / 1024).toFixed(1)} KB
-                                  </span>
-                                </div>
-
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewDoc(doc)}
-                                    className="rounded-md bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-teal-800 cursor-pointer"
-                                  >
-                                    Preview
-                                  </button>
-                                  {canLinkAssessment ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => openLinkFolderModal(doc)}
-                                      className="rounded-md border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
-                                    >
-                                      Tautkan
-                                    </button>
-                                  ) : null}
-                                  {isAdmin && driveFolderHref ? (
-                                    <a
-                                      href={driveFolderHref}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                                    >
-                                      Drive
-                                    </a>
-                                  ) : null}
-                                  {canDeleteThisDoc ? (
-                                    <button
-                                      type="button"
-                                      disabled={busyAction}
-                                      onClick={() => handleDeleteDocument(doc)}
-                                      className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
-                                    >
-                                      {linkedTargets.length > 0 && !isAdmin
-                                        ? "Ajukan Hapus"
-                                        : "Hapus"}
-                                    </button>
-                                  ) : null}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </section>
-              ) : null}
-            </div>
-          ) : null}
-
-          {activeTab === "register" ? (
-            <RegisterExportPanel
-              documents={documents}
-              folders={folders}
-              folderPathById={folderPathById}
-              onPreviewDoc={(doc) => setPreviewDoc(doc)}
-              onLinkDoc={(doc) => openLinkFolderModal(doc)}
-              canLink={canLinkAssessment}
-            />
-          ) : null}
-
-          {activeTab === "locked_folders" && canViewLockedFolders ? (
-            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-2.5">
-              <div className="border-b border-slate-100 pb-2.5">
-                <h2 className="text-sm font-bold text-teal-950">
-                  Folder Terkunci / Rahasia ({lockedFolders.length})
-                </h2>
-              </div>
-
-              <div className="space-y-1.5">
-                {hierarchicalFolders.map((f) => {
-                  const rawFolder = folderById.get(f.id);
-                  return (
-                    <div
-                      key={f.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3.5 py-2"
-                    >
-                      <div className="text-xs">
-                        <span className="font-bold text-slate-900">
-                          {f.isLocked ? "🔒 " : "📂 "}
-                          {f.pathLabel}
-                        </span>
-                        <span className="ml-2 text-[11px] text-slate-500">
-                          ({f.isLocked ? "TERKUNCI" : "TERBUKA"})
-                        </span>
-                      </div>
-
-                      {isAdmin && rawFolder ? (
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={() => handleToggleLockFolder(rawFolder)}
-                          className={`rounded-lg px-2.5 py-1 text-xs font-semibold text-white cursor-pointer ${
-                            f.isLocked
-                              ? "bg-emerald-700 hover:bg-emerald-800"
-                              : "bg-amber-600 hover:bg-amber-700"
-                          }`}
-                        >
-                          {f.isLocked ? "Buka Kunci" : "Kunci"}
-                        </button>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
-
-          {activeTab === "assessments" && canViewAssessmentMenu ? (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-4 py-3 text-xs text-indigo-950">
-                <span className="font-bold">Modul LKE (Pengembangan):</span>{" "}
-                Khusus pemetaan bukti dukung ke butir Lembar Kerja Evaluasi
-                (LKE) dan pencatatan skor/catatan evaluator. Untuk penautan ke
-                subfolder penilaian (WBK, SPIP, dll.), gunakan tombol{" "}
-                <span className="font-semibold">Tautkan</span> pada daftar
-                dokumen.
-              </div>
-
-              <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-                {canManageAssessments ? (
-                  <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
-                    <h2 className="text-sm font-bold text-teal-950">
-                      Pemetaan Dokumen ke Butir LKE
-                    </h2>
-                    <form
-                      onSubmit={handleLinkAssessments}
-                      className="mt-3 space-y-2.5"
-                    >
-                      <select
-                        value={selectedDocForLink}
-                        onChange={(e) => setSelectedDocForLink(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
-                      >
-                        {documents.length === 0 ? (
-                          <option value="">Belum ada dokumen</option>
-                        ) : (
-                          documents.map((d) => (
-                            <option key={d.id} value={d.id}>
-                              {d.fileName || d.title}
-                            </option>
-                          ))
-                        )}
-                      </select>
-
-                      <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 p-2 space-y-1">
-                        {assessments.length === 0 ? (
-                          <p className="text-xs text-slate-500">
-                            Belum ada butir LKE terdaftar.
-                          </p>
-                        ) : (
-                          assessments.map((item) => (
-                            <label
-                              key={item.id}
-                              className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={selectedAssessmentIds.includes(item.id)}
-                                onChange={(e) => {
-                                  setSelectedAssessmentIds((prev) =>
-                                    e.target.checked
-                                      ? [...prev, item.id]
-                                      : prev.filter((id) => id !== item.id)
-                                  );
-                                }}
-                              />
-                              <span>
-                                [{item.category}] {item.code} — {item.title}
-                              </span>
-                            </label>
-                          ))
-                        )}
-                      </div>
-
-                      <button
-                        type="submit"
-                        disabled={
-                          busyAction ||
-                          !selectedDocForLink ||
-                          selectedAssessmentIds.length === 0
-                        }
-                        className="w-full rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-40 cursor-pointer"
-                      >
-                        Simpan Pemetaan LKE ({selectedAssessmentIds.length})
-                      </button>
-                    </form>
-                  </section>
-                ) : null}
-
-                <section
-                  className={`rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-2.5 ${
-                    canManageAssessments ? "lg:col-span-2" : "lg:col-span-3"
-                  }`}
-                >
-                  <h2 className="text-sm font-bold text-teal-950">
-                    Rekap Butir &amp; Skor LKE ({assessments.length})
-                  </h2>
-
-                  {assessments.length === 0 ? (
-                    <p className="text-xs text-slate-500">
-                      Butir LKE belum tersedia pada database.
-                    </p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {assessments.map((item) => {
-                        const linkedDocs =
-                          linkedDocsByAssessment.get(item.id) ?? [];
-                        const scoreVal =
-                          evalScoreMap[item.id] !== undefined
-                            ? evalScoreMap[item.id]
-                            : item.currentScore !== null
-                              ? String(item.currentScore)
-                              : "";
-                        const statusVal =
-                          evalStatusMap[item.id] ?? item.assessmentStatus;
-                        const notesVal =
-                          evalNotesMap[item.id] !== undefined
-                            ? evalNotesMap[item.id]
-                            : (item.evaluatorNotes ?? "");
-
-                        return (
-                          <div
-                            key={item.id}
-                            className="rounded-lg border border-slate-200 p-3 space-y-2"
-                          >
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div>
-                                <span className="rounded bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-900">
-                                  {item.code} • {item.category}
-                                </span>
-                                <h3 className="mt-1 text-xs font-bold text-slate-900">
-                                  {item.title}
-                                </h3>
-                              </div>
-                              <div className="text-xs font-semibold text-slate-600">
-                                Skor: {item.currentScore ?? "-"} /{" "}
-                                {item.maxScore}
-                              </div>
-                            </div>
-
-                            <div className="rounded bg-slate-50 px-2.5 py-1.5 text-xs">
-                              <span className="font-semibold text-slate-700">
-                                Bukti Dukung ({linkedDocs.length}):
-                              </span>{" "}
-                              {linkedDocs.length > 0
-                                ? linkedDocs
-                                    .map((d) => d.fileName || d.title)
-                                    .join(", ")
-                                : "-"}
-                            </div>
-
-                            <div className="grid grid-cols-1 gap-2 pt-1.5 border-t border-slate-100 sm:grid-cols-4">
-                              <input
-                                type="number"
-                                step="0.01"
-                                value={scoreVal}
-                                onChange={(e) =>
-                                  setEvalScoreMap((prev) => ({
-                                    ...prev,
-                                    [item.id]: e.target.value,
-                                  }))
-                                }
-                                placeholder={`Skor (maks ${item.maxScore})`}
-                                className="rounded border border-slate-300 px-2 py-1 text-xs"
-                              />
-                              <select
-                                value={statusVal}
-                                onChange={(e) =>
-                                  setEvalStatusMap((prev) => ({
-                                    ...prev,
-                                    [item.id]: e.target.value,
-                                  }))
-                                }
-                                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                              >
-                                <option value="belum_dinilai">
-                                  belum_dinilai
-                                </option>
-                                <option value="perlu_perbaikan">
-                                  perlu_perbaikan
-                                </option>
-                                <option value="terpenuhi">terpenuhi</option>
-                              </select>
-                              <input
-                                type="text"
-                                value={notesVal}
-                                onChange={(e) =>
-                                  setEvalNotesMap((prev) => ({
-                                    ...prev,
-                                    [item.id]: e.target.value,
-                                  }))
-                                }
-                                placeholder="Catatan evaluator LKE"
-                                className="rounded border border-slate-300 px-2 py-1 text-xs"
-                              />
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => handleEvaluateAssessment(item)}
-                                className="rounded bg-teal-700 px-3 py-1 text-xs font-semibold text-white hover:bg-teal-800 cursor-pointer"
-                              >
-                                Simpan Nilai
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </section>
-              </div>
-            </div>
-          ) : null}
-
           {activeTab === "shares" && canManageShares ? (
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
-                <h2 className="text-sm font-bold text-teal-950">
+            <div className="space-y-5">
+              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+                <h2 className="text-sm font-bold text-slate-900">
                   Buat Tautan Berbagi Terbatas
                 </h2>
-                <form onSubmit={handleCreateShare} className="mt-3 space-y-2.5">
+                <form
+                  onSubmit={handleCreateShare}
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-4"
+                >
                   <select
                     value={shareTargetType}
                     onChange={(e) => {
@@ -4276,20 +6138,21 @@ export function BankDataDashboard({
                       setShareTargetId(
                         nextType === "document"
                           ? (documents[0]?.id ?? "")
-                          : (hierarchicalFolders[0]?.id ?? "")
+                          : (folders[0]?.id ?? "")
                       );
                     }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                   >
-                    <option value="document">document</option>
-                    <option value="folder">folder</option>
+                    <option value="document">Dokumen</option>
+                    <option value="folder">Folder</option>
                   </select>
 
                   <select
                     value={shareTargetId}
                     onChange={(e) => setShareTargetId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium"
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                   >
+                    <option value="">-- Pilih Target --</option>
                     {shareTargetType === "document"
                       ? documents.map((d) => (
                           <option key={d.id} value={d.id}>
@@ -4307,321 +6170,237 @@ export function BankDataDashboard({
                     type="datetime-local"
                     value={shareExpiresAt}
                     onChange={(e) => setShareExpiresAt(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
                   />
 
                   <button
                     type="submit"
                     disabled={busyAction || !shareTargetId}
-                    className="w-full rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
+                    className="rounded-lg bg-teal-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
                   >
                     Buat Tautan
                   </button>
                 </form>
               </section>
 
-              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-2 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-teal-950">
-                    Daftar Token &amp; Tautan Berbagi Eksternal ({shares.length})
-                  </h2>
-                  <span className="text-[11px] text-slate-500">
-                    Akses baca-saja untuk Auditor / Penilai
-                  </span>
-                </div>
-
+              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-2.5">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Daftar Tautan Berbagi ({shares.length})
+                </h3>
                 {shares.length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-slate-200 p-4 text-xs text-slate-500">
-                    Belum ada tautan berbagi eksternal. Buat token akses auditor
-                    pada panel di sebelah kiri.
+                  <p className="text-xs text-slate-500">
+                    Belum ada tautan berbagi yang dibuat.
                   </p>
                 ) : (
-                  shares.map((s) => {
-                    const targetName =
-                      s.targetType === "folder"
-                        ? (hierarchicalFoldersMemoPath.get(s.targetId) ??
-                          folderById.get(s.targetId)?.name ??
-                          s.targetId)
-                        : (documents.find((d) => d.id === s.targetId)
-                            ?.fileName ??
-                          documents.find((d) => d.id === s.targetId)?.title ??
-                          s.targetId);
-
-                    const fullShareUrl =
-                      typeof window !== "undefined"
-                        ? `${window.location.origin}/share/${s.shareToken}`
-                        : `/share/${s.shareToken}`;
-
-                    const isExpired =
-                      Boolean(s.expiresAt) &&
-                      !Number.isNaN(new Date(s.expiresAt as string).getTime()) &&
-                      Date.now() > new Date(s.expiresAt as string).getTime();
-
-                    return (
+                  <div className="divide-y divide-slate-100 text-xs">
+                    {shares.map((s) => (
                       <div
                         key={s.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5"
+                        className="py-2 flex flex-wrap items-center justify-between gap-2"
                       >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                                s.isRevoked === 1
-                                  ? "bg-red-100 text-red-800"
-                                  : isExpired
-                                    ? "bg-amber-100 text-amber-900"
-                                    : "bg-emerald-100 text-emerald-900"
-                              }`}
-                            >
-                              {s.isRevoked === 1
-                                ? "DICABUT"
-                                : isExpired
-                                  ? "KEDALUWARSA"
-                                  : "AKTIF"}
-                            </span>
-                            <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
-                              {s.targetType}
-                            </span>
-                            <span className="text-xs font-bold text-slate-900 truncate">
-                              {targetName}
-                            </span>
-                          </div>
-
-                          <p className="text-[11px] font-mono text-teal-800 break-all">
-                            {fullShareUrl}
+                        <div>
+                          <p className="font-semibold text-slate-900">
+                            [{s.targetType}] {s.shareToken}
                           </p>
-
-                          <p className="text-[10px] text-slate-500">
+                          <p className="text-[11px] text-slate-500">
+                            Status:{" "}
+                            {s.isRevoked === 1 ? "Dicabut" : "Aktif"}
                             {s.expiresAt
-                              ? `Berlaku s.d. ${new Date(s.expiresAt).toLocaleString("id-ID")}`
-                              : "Tanpa batas waktu (sampai dicabut)"}
+                              ? ` • Kedaluwarsa: ${new Date(s.expiresAt).toLocaleString("id-ID")}`
+                              : ""}
                           </p>
                         </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {s.isRevoked === 0 && !isExpired ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await navigator.clipboard.writeText(
-                                      fullShareUrl
-                                    );
-                                    pushNotice(
-                                      "success",
-                                      "Tautan Disalin",
-                                      "Link akses auditor berhasil disalin ke clipboard.",
-                                      "link"
-                                    );
-                                  } catch {
-                                    pushNotice(
-                                      "error",
-                                      "Gagal Menyalin",
-                                      "Salin manual tautan pada kartu.",
-                                      "link"
-                                    );
-                                  }
-                                }}
-                                className="rounded-lg bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-teal-800 cursor-pointer"
-                              >
-                                Salin Link
-                              </button>
-                              <a
-                                href={`/share/${s.shareToken}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                              >
-                                Preview
-                              </a>
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => handleRevokeShare(s.id)}
-                                className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer"
-                              >
-                                Cabut
-                              </button>
-                            </>
-                          ) : null}
-                        </div>
+                        {s.isRevoked === 0 ? (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => handleRevokeShare(s.id)}
+                            className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                          >
+                            Cabut
+                          </button>
+                        ) : null}
                       </div>
-                    );
-                  })
+                    ))}
+                  </div>
                 )}
               </section>
             </div>
           ) : null}
 
           {activeTab === "users" && canManageUsers ? (
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
-                <h2 className="text-sm font-bold text-teal-950">
-                  Tambah / Edit Role &amp; Status Akun
+            <div className="space-y-5">
+              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+                <h2 className="text-sm font-bold text-slate-900">
+                  Kelola Whitelist Pengguna, Peran &amp; Timker
                 </h2>
-                <form onSubmit={handleSaveUser} className="mt-3 space-y-2.5">
-                  <input
-                    type="email"
-                    value={userEmail}
-                    onChange={(e) => setUserEmail(e.target.value)}
-                    placeholder="email@gmail.com"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-                    required
-                  />
-                  <input
-                    type="text"
-                    value={userName}
-                    onChange={(e) => setUserName(e.target.value)}
-                    placeholder="Nama pegawai"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-
-                  <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold text-slate-700">
-                        Pilih Role Akun (bisa lebih dari satu)
-                      </span>
-                      <span className="text-[10px] font-medium text-teal-800">
-                        {userRoles.length} dipilih
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5 pt-1">
-                      {APP_ROLES.map((roleOpt) => {
-                        const checked = userRoles.includes(roleOpt);
-                        return (
-                          <label
-                            key={roleOpt}
-                            className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setUserRoles((prev) =>
-                                    Array.from(new Set([...prev, roleOpt]))
-                                  );
-                                } else {
-                                  const remaining = userRoles.filter(
-                                    (r) => r !== roleOpt
-                                  );
-                                  if (remaining.length === 0) {
-                                    pushNotice(
-                                      "info",
-                                      "Minimal 1 Role",
-                                      "Centang role pengganti terlebih dahulu sebelum menghapus role terakhir.",
-                                      "user"
-                                    );
-                                    return;
-                                  }
-                                  setUserRoles(remaining);
-                                }
-                              }}
-                            />
-                            <span className="capitalize">{roleOpt}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
+                <form onSubmit={handleSaveUser} className="space-y-3 text-xs">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <input
+                      type="email"
+                      value={userEmail}
+                      onChange={(e) => setUserEmail(e.target.value)}
+                      placeholder="Email pengguna"
+                      className="rounded-lg border border-slate-300 px-3 py-1.5"
+                      required
+                    />
+                    <input
+                      type="text"
+                      value={userName}
+                      onChange={(e) => setUserName(e.target.value)}
+                      placeholder="Nama lengkap"
+                      className="rounded-lg border border-slate-300 px-3 py-1.5"
+                    />
+                    <select
+                      value={userTimker}
+                      onChange={(e) => setUserTimker(e.target.value)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                    >
+                      {TIMKER_OPTIONS.map((tk) => (
+                        <option key={tk} value={tk}>
+                          {tk}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
-                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={userActive}
-                      onChange={(e) => setUserActive(e.target.checked)}
-                    />
-                    <span>Akun Aktif</span>
-                  </label>
-                  <button
-                    type="submit"
-                    disabled={busyAction || userRoles.length === 0}
-                    className="w-full rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
-                  >
-                    Simpan Akun
-                  </button>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <span className="font-semibold text-slate-700">
+                      Peran:
+                    </span>
+                    {APP_ROLES.map((r) => {
+                      const active = userRoles.includes(r);
+                      return (
+                        <label
+                          key={r}
+                          className="flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setUserRoles((prev) =>
+                                  Array.from(new Set([...prev, r]))
+                                );
+                              } else {
+                                setUserRoles((prev) =>
+                                  prev.filter((item) => item !== r)
+                                );
+                              }
+                            }}
+                          />
+                          <span className="uppercase font-medium">{r}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={userCrossTeamAccess}
+                          onChange={(e) =>
+                            setUserCrossTeamAccess(e.target.checked)
+                          }
+                        />
+                        <span>Akses Lintas Timker</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={userActive}
+                          onChange={(e) => setUserActive(e.target.checked)}
+                        />
+                        <span>Akun Aktif</span>
+                      </label>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={busyAction || !userEmail.trim()}
+                      className="rounded-lg bg-teal-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      Simpan Pengguna
+                    </button>
+                  </div>
                 </form>
               </section>
 
-              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-2">
-                <h2 className="text-sm font-bold text-teal-950">
-                  Daftar Akun Whitelist ({users.length})
-                </h2>
-                <div className="mt-3 overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-2.5">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Daftar Pengguna Whitelist ({users.length})
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 text-slate-500">
-                        <th className="py-1.5 pr-2">Email</th>
-                        <th className="py-1.5 pr-2">Nama</th>
-                        <th className="py-1.5 pr-2">Role</th>
-                        <th className="py-1.5 pr-2">Status</th>
-                        <th className="py-1.5">Aksi</th>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase text-slate-600">
+                        <th className="py-2 px-2.5">Pengguna</th>
+                        <th className="py-2 px-2.5">Peran</th>
+                        <th className="py-2 px-2.5">Timker</th>
+                        <th className="py-2 px-2.5">Status</th>
+                        <th className="py-2 px-2.5">Aksi</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody className="divide-y divide-slate-100">
                       {users.map((u) => {
-                        const isSelf =
-                          u.email.toLowerCase() ===
-                          currentUser.email.toLowerCase();
-                        const rowRoles = parseUserRolesFromRow(u);
-
+                        const roles = parseUserRolesFromRow(u);
+                        const cross = hasEffectiveCrossTeam(u);
                         return (
-                          <tr key={u.id} className="border-b border-slate-100">
-                            <td className="py-2 pr-2 font-medium">{u.email}</td>
-                            <td className="py-2 pr-2">{u.name}</td>
-                            <td className="py-2 pr-2">
-                              <span className="uppercase font-bold text-teal-800">
-                                {u.role}
-                              </span>
-                              {rowRoles.length > 1 ? (
-                                <span className="ml-1.5 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-900">
-                                  +{rowRoles.length - 1} peran
-                                </span>
-                              ) : null}
+                          <tr key={u.id}>
+                            <td className="py-2 px-2.5">
+                              <p className="font-semibold text-slate-900">
+                                {u.name || u.email}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {u.email}
+                              </p>
                             </td>
-                            <td className="py-2 pr-2">
+                            <td className="py-2 px-2.5 uppercase font-medium">
+                              {roles.join(", ")}
+                            </td>
+                            <td className="py-2 px-2.5">
+                              {u.timker || "-"}
+                              {cross ? " (Lintas)" : ""}
+                            </td>
+                            <td className="py-2 px-2.5">
                               <span
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                className={`rounded px-2 py-0.5 text-[10px] font-bold ${
                                   u.isActive === 1
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-red-100 text-red-800"
+                                    ? "bg-emerald-100 text-emerald-900"
+                                    : "bg-slate-200 text-slate-700"
                                 }`}
                               >
-                                {u.isActive === 1 ? "Aktif" : "Nonaktif"}
+                                {u.isActive === 1 ? "AKTIF" : "NONAKTIF"}
                               </span>
                             </td>
-                            <td className="py-2">
-                              <div className="flex flex-wrap items-center gap-1">
+                            <td className="py-2 px-2.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => startEditWhitelistUser(u)}
-                                  className="rounded border border-teal-700 px-2 py-0.5 text-[11px] font-semibold text-teal-800 hover:bg-teal-50 cursor-pointer"
+                                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                                 >
                                   Edit
                                 </button>
-                                {!isSelf ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled={busyAction}
-                                      onClick={() => handleToggleUserActive(u)}
-                                      className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
-                                    >
-                                      {u.isActive === 1
-                                        ? "Nonaktifkan"
-                                        : "Aktifkan"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={busyAction}
-                                      onClick={() => handleDeleteUser(u)}
-                                      className="rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
-                                    >
-                                      Hapus
-                                    </button>
-                                  </>
-                                ) : null}
+                                <button
+                                  type="button"
+                                  disabled={busyAction}
+                                  onClick={() => handleToggleUserActive(u)}
+                                  className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                >
+                                  {u.isActive === 1 ? "Nonaktifkan" : "Aktifkan"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyAction}
+                                  onClick={() => handleDeleteUser(u)}
+                                  className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                                >
+                                  Hapus
+                                </button>
                               </div>
                             </td>
                           </tr>
@@ -4635,43 +6414,42 @@ export function BankDataDashboard({
           ) : null}
 
           {activeTab === "audit" && canViewAuditLogs ? (
-            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-2">
-              <h2 className="text-sm font-bold text-teal-950">
-                Jejak Audit Aktivitas ({auditLogs.length})
+            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-2.5">
+              <h2 className="text-sm font-bold text-slate-900">
+                Log Aktivitas ({auditLogs.length})
               </h2>
-              {auditLogs.map((log) => (
-                <div
-                  key={log.id}
-                  className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-teal-950">
-                      {log.action}
-                    </span>
-                    <span className="text-[11px] text-slate-500">
-                      {new Date(log.createdAt).toLocaleString("id-ID")}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-slate-700">
-                    {log.actorEmail} • {log.entityType} ({log.entityId})
-                  </p>
-                  {log.details ? (
-                    <p className="mt-0.5 text-[11px] text-slate-600">
-                      {log.details}
-                    </p>
-                  ) : null}
+              {auditLogs.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Belum ada log aktivitas tercatat.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 text-xs max-h-[540px] overflow-y-auto">
+                  {auditLogs.map((log) => (
+                    <div key={log.id} className="py-2 space-y-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">
+                          {log.action} •{" "}
+                          <span className="text-teal-800">{log.entityType}</span>{" "}
+                          ({log.entityId})
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          {new Date(log.createdAt).toLocaleString("id-ID")}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Oleh: {log.actorEmail}
+                        {log.details ? ` — ${log.details}` : ""}
+                      </p>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
             </section>
           ) : null}
         </main>
       </div>
 
-      <OperationPopup
-        notices={notices}
-        onDismiss={dismissNotice}
-        centeredModal={false}
-      />
+      <OperationPopup notices={notices} onDismiss={dismissNotice} />
     </div>
   );
 }

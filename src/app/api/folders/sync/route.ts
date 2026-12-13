@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, inArray } from "drizzle-orm";
 import crypto from "node:crypto";
 import { auth } from "@/auth";
 import { db } from "@/db";
@@ -30,6 +30,35 @@ async function mapWithConcurrency<T, R>(
   );
   await Promise.all(runners);
   return results;
+}
+
+function collectArchivedFolderIds(
+  allFolders: Array<{
+    id: string;
+    parentId: string | null;
+    isArchived: number;
+  }>,
+  newlyArchivedIds: Set<string>
+): Set<string> {
+  const archivedIds = new Set<string>(newlyArchivedIds);
+  for (const f of allFolders) {
+    if (f.isArchived === 1) {
+      archivedIds.add(f.id);
+    }
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const f of allFolders) {
+      if (f.parentId && archivedIds.has(f.parentId) && !archivedIds.has(f.id)) {
+        archivedIds.add(f.id);
+        changed = true;
+      }
+    }
+  }
+
+  return archivedIds;
 }
 
 export async function POST(req: NextRequest) {
@@ -79,7 +108,6 @@ export async function POST(req: NextRequest) {
 
     const driveFolders = await listDriveFolders(rootFolderId);
 
-    // Ambil data folder & dokumen yang sudah ada sekali saja sebelum loop
     const [existingFolders, existingDocs] = await Promise.all([
       db.select().from(folders),
       db.select().from(documents),
@@ -107,7 +135,8 @@ export async function POST(req: NextRequest) {
 
         if (
           existing.name !== df.name ||
-          existing.category !== resolvedCategory
+          existing.category !== resolvedCategory ||
+          existing.isArchived === 1
         ) {
           await db
             .update(folders)
@@ -115,6 +144,9 @@ export async function POST(req: NextRequest) {
               name: df.name,
               category: resolvedCategory,
               googleDriveFolderId: df.id,
+              isArchived: 0,
+              archivedAt: null,
+              archivedBy: null,
             })
             .where(eq(folders.id, existing.id));
         }
@@ -128,6 +160,9 @@ export async function POST(req: NextRequest) {
           parentId: null,
           googleDriveFolderId: df.id,
           isLocked: 0,
+          isArchived: 0,
+          archivedAt: null,
+          archivedBy: null,
           createdBy: actorUserId,
           createdAt: nowIso,
         });
@@ -135,7 +170,6 @@ export async function POST(req: NextRequest) {
       syncedFoldersCount += 1;
     }
 
-    // Update parentId hanya jika berubah
     for (const df of driveFolders) {
       const localId = driveIdToLocalId.get(df.id);
       if (!localId) continue;
@@ -152,9 +186,88 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Ambil daftar file lintas folder secara paralel dengan batas 6 folder sekaligus
+    // Arsipkan folder yang sudah tidak ada di Google Drive
+    const activeDriveFolderIds = new Set(driveFolders.map((df) => df.id));
+    const newlyArchivedFolderIds = new Set<string>();
+    const foldersToArchiveIds: string[] = [];
+
+    for (const row of existingFolders) {
+      if (!row.googleDriveFolderId) continue;
+      if (!activeDriveFolderIds.has(row.googleDriveFolderId)) {
+        newlyArchivedFolderIds.add(row.id);
+        if (row.isArchived !== 1) {
+          foldersToArchiveIds.push(row.id);
+        }
+      }
+    }
+
+    if (foldersToArchiveIds.length > 0) {
+      await db
+        .update(folders)
+        .set({
+          isArchived: 1,
+          archivedAt: nowIso,
+          archivedBy: `gdrive-sync:${actorEmail}`,
+        })
+        .where(inArray(folders.id, foldersToArchiveIds));
+    }
+
+    const folderStateSnapshot = existingFolders.map((f) => ({
+      id: f.id,
+      parentId: f.parentId,
+      isArchived: newlyArchivedFolderIds.has(f.id) ? 1 : f.isArchived,
+    }));
+    const archivedFolderIds = collectArchivedFolderIds(
+      folderStateSnapshot,
+      newlyArchivedFolderIds
+    );
+
+    // Kaskade arsip ke seluruh subfolder turunan dan seluruh dokumen di dalamnya
+    const cascadeSubfolderIds = Array.from(archivedFolderIds).filter(
+      (id) =>
+        !foldersToArchiveIds.includes(id) &&
+        existingFolders.some((f) => f.id === id && f.isArchived !== 1)
+    );
+    if (cascadeSubfolderIds.length > 0) {
+      await db
+        .update(folders)
+        .set({
+          isArchived: 1,
+          archivedAt: nowIso,
+          archivedBy: `gdrive-sync:${actorEmail}`,
+        })
+        .where(inArray(folders.id, cascadeSubfolderIds));
+    }
+
+    const docsInArchivedFoldersIds = existingDocs
+      .filter(
+        (doc) =>
+          doc.folderId &&
+          archivedFolderIds.has(doc.folderId) &&
+          doc.isArchived !== 1
+      )
+      .map((doc) => doc.id);
+
+    if (docsInArchivedFoldersIds.length > 0) {
+      await db
+        .update(documents)
+        .set({
+          isArchived: 1,
+          archivedAt: nowIso,
+          archivedBy: `gdrive-sync:${actorEmail}`,
+          updatedAt: nowIso,
+        })
+        .where(inArray(documents.id, docsInArchivedFoldersIds));
+    }
+
+    // Ambil daftar file untuk folder aktif saja
+    const activeDriveFolders = driveFolders.filter((df) => {
+      const localId = driveIdToLocalId.get(df.id);
+      return localId && !archivedFolderIds.has(localId);
+    });
+
     const folderFileBatches = await mapWithConcurrency(
-      driveFolders,
+      activeDriveFolders,
       6,
       async (df) => {
         const localFolderId = driveIdToLocalId.get(df.id);
@@ -180,11 +293,15 @@ export async function POST(req: NextRequest) {
     }
 
     let syncedFilesCount = 0;
+    const activeFileIdsByFolder = new Map<string, Set<string>>();
 
     for (const batch of folderFileBatches) {
       if (!batch.localFolderId) continue;
+      const fileIdSet = new Set<string>();
+      activeFileIdsByFolder.set(batch.localFolderId, fileIdSet);
 
       for (const file of batch.files) {
+        fileIdSet.add(file.id);
         const key = `${batch.localFolderId}::${file.id}`;
         const existingDoc = docByFolderAndDriveId.get(key);
         const cleanTitle = file.name.replace(/\.[^/.]+$/, "") || file.name;
@@ -195,7 +312,8 @@ export async function POST(req: NextRequest) {
             existingDoc.fileName !== file.name ||
             existingDoc.mimeType !== file.mimeType ||
             existingDoc.fileSizeBytes !== file.size ||
-            existingDoc.googleDriveViewLink !== file.webViewLink;
+            existingDoc.googleDriveViewLink !== file.webViewLink ||
+            existingDoc.isArchived === 1;
 
           if (hasChanged) {
             await db
@@ -206,6 +324,9 @@ export async function POST(req: NextRequest) {
                 mimeType: file.mimeType,
                 fileSizeBytes: file.size,
                 googleDriveViewLink: file.webViewLink,
+                isArchived: 0,
+                archivedAt: null,
+                archivedBy: null,
                 updatedAt: nowIso,
               })
               .where(eq(documents.id, existingDoc.id));
@@ -230,6 +351,8 @@ export async function POST(req: NextRequest) {
             deleteRequestedBy: null,
             deleteRequestedAt: null,
             isArchived: 0,
+            archivedAt: null,
+            archivedBy: null,
             createdAt: nowIso,
             updatedAt: nowIso,
           };
@@ -241,13 +364,39 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Arsipkan dokumen pada folder aktif yang sudah hilang dari Drive
+    const missingDocsIds = existingDocs
+      .filter((doc) => {
+        if (!doc.folderId || archivedFolderIds.has(doc.folderId)) return false;
+        const activeIds = activeFileIdsByFolder.get(doc.folderId);
+        if (!activeIds) return false;
+        return (
+          Boolean(doc.googleDriveFileId) &&
+          !activeIds.has(doc.googleDriveFileId) &&
+          doc.isArchived !== 1
+        );
+      })
+      .map((doc) => doc.id);
+
+    if (missingDocsIds.length > 0) {
+      await db
+        .update(documents)
+        .set({
+          isArchived: 1,
+          archivedAt: nowIso,
+          archivedBy: `gdrive-sync:${actorEmail}`,
+          updatedAt: nowIso,
+        })
+        .where(inArray(documents.id, missingDocsIds));
+    }
+
     await recordAuditLog({
       actorId: session.user.id || null,
       actorEmail,
       action: "SYNC_DRIVE_FOLDERS",
       entityType: "folder",
       entityId: rootFolderId ?? "all-shared-folders",
-      details: `Sinkronisasi ${syncedFoldersCount} folder dan ${syncedFilesCount} file dari Google Drive.`,
+      details: `Sinkronisasi ${syncedFoldersCount} folder dan ${syncedFilesCount} file dari Google Drive; arsip folder: ${newlyArchivedFolderIds.size}.`,
     });
 
     const [updatedFolders, updatedDocuments] = await Promise.all([
@@ -259,6 +408,7 @@ export async function POST(req: NextRequest) {
       success: true,
       syncedFoldersCount,
       syncedFilesCount,
+      archivedFoldersCount: newlyArchivedFolderIds.size,
       folders: updatedFolders,
       documents: updatedDocuments,
       message: `Berhasil menyinkronkan ${syncedFoldersCount} folder/subfolder dan ${syncedFilesCount} file dari Google Drive.`,

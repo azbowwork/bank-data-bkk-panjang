@@ -1,0 +1,110 @@
+import { NextRequest, NextResponse } from "next/server";
+import { eq, inArray } from "drizzle-orm";
+import { auth } from "@/auth";
+import { db } from "@/db";
+import { documents, folders } from "@/db/schema";
+import { recordAuditLog } from "@/lib/audit";
+
+function collectSubtreeIds(
+  rootId: string,
+  allFolders: Array<{ id: string; parentId: string | null }>
+): string[] {
+  const result = new Set<string>([rootId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const f of allFolders) {
+      if (f.parentId && result.has(f.parentId) && !result.has(f.id)) {
+        result.add(f.id);
+        changed = true;
+      }
+    }
+  }
+  return Array.from(result);
+}
+
+export async function POST(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const session = await auth();
+    if (!session?.user?.email) {
+      return NextResponse.json(
+        { error: "Sesi belum aktif. Silakan login terlebih dahulu." },
+        { status: 401 }
+      );
+    }
+
+    const role = (session.user.role ?? "").trim().toLowerCase();
+    if (role !== "admin" && role !== "katim") {
+      return NextResponse.json(
+        {
+          error:
+            "Akses ditolak: mengarsipkan folder beserta isinya hanya diizinkan untuk admin dan katim.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const { id } = await context.params;
+    const folderId = (id ?? "").trim();
+    if (!folderId) {
+      return NextResponse.json({ error: "ID folder tidak valid." }, { status: 400 });
+    }
+
+    const allFolders = await db.select().from(folders);
+    const target = allFolders.find((f) => f.id === folderId);
+    if (!target) {
+      return NextResponse.json({ error: "Folder tidak ditemukan." }, { status: 404 });
+    }
+
+    const subtreeIds = collectSubtreeIds(folderId, allFolders);
+    const nowIso = new Date().toISOString();
+    const actorEmail = session.user.email;
+
+    await db
+      .update(folders)
+      .set({
+        isArchived: 1,
+        archivedAt: nowIso,
+        archivedBy: actorEmail,
+      })
+      .where(inArray(folders.id, subtreeIds));
+
+    await db
+      .update(documents)
+      .set({
+        isArchived: 1,
+        archivedAt: nowIso,
+        archivedBy: actorEmail,
+        updatedAt: nowIso,
+      })
+      .where(inArray(documents.folderId, subtreeIds));
+
+    await recordAuditLog({
+      actorId: session.user.id || null,
+      actorEmail,
+      action: "ARCHIVE_FOLDER_TREE",
+      entityType: "folder",
+      entityId: folderId,
+      details: `Mengarsipkan folder "${target.name}" (${subtreeIds.length} folder/subfolder) beserta seluruh dokumen di dalamnya.`,
+    });
+
+    return NextResponse.json({
+      success: true,
+      archivedFolderIds: subtreeIds,
+      message: `Folder "${target.name}" beserta seluruh subfolder dan dokumen di dalamnya berhasil dipindahkan ke Arsip.`,
+    });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal mengarsipkan folder.",
+      },
+      { status: 500 }
+    );
+  }
+}

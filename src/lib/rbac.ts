@@ -20,6 +20,19 @@ export type Permission =
   | "manage_shares"
   | "view_audit_logs";
 
+export const TIMKER_OPTIONS = [
+  "Timker 1",
+  "Timker 2",
+  "Timker 3",
+  "Timker 4",
+  "Timker 5",
+  "Timker 6",
+  "Admin",
+  "Umum",
+] as const;
+
+export type TimkerOption = (typeof TIMKER_OPTIONS)[number];
+
 const ROLE_PERMISSIONS: Record<AppRole, ReadonlySet<Permission>> = {
   admin: new Set<Permission>([
     "manage_users",
@@ -49,9 +62,7 @@ const ROLE_PERMISSIONS: Record<AppRole, ReadonlySet<Permission>> = {
     "verify_document",
     "link_assessment",
   ]),
-  auditor: new Set<Permission>([
-    "view_audit_logs",
-  ]),
+  auditor: new Set<Permission>([]),
   pegawai: new Set<Permission>([
     "upload_document",
     "link_assessment",
@@ -144,4 +155,35 @@ export function assertPermission(
     status: 403,
     message: `Akses ditolak: izin '${permission}' tidak tersedia untuk peran aktif Anda.`,
   };
+}
+
+export function normalizeTimker(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const matched = TIMKER_OPTIONS.find(
+    (item) => item.toLowerCase() === trimmed.toLowerCase()
+  );
+  return matched ?? trimmed;
+}
+
+/**
+ * Akun dapat mengakses lintas timker jika:
+ * 1) `crossTeamAccess` diaktifkan secara eksplisit (misal SPIP / SKI / penilai lintas tim), atau
+ * 2) memiliki role `admin` atau `auditor` (baik di daftar roles maupun peran aktif).
+ */
+export function canAccessAllTimkers(params: {
+  roles: AppRole[];
+  activeRole?: AppRole | null;
+  crossTeamAccess?: boolean | null;
+}): boolean {
+  if (params.crossTeamAccess) return true;
+
+  const checkRoles = new Set<AppRole>(params.roles);
+  if (params.activeRole) {
+    checkRoles.add(params.activeRole);
+  }
+
+  return checkRoles.has("admin") || checkRoles.has("auditor");
 }

@@ -1,12 +1,43 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { google } from "googleapis";
 import { auth } from "@/auth";
 import { db } from "@/db";
 import { documents, folderLinks, folders } from "@/db/schema";
 import { assertPermission } from "@/lib/rbac";
 import { recordAuditLog } from "@/lib/audit";
+
+export async function GET() {
+  try {
+    const session = await auth();
+    if (!session?.user?.email) {
+      return NextResponse.json(
+        { error: "Sesi belum aktif. Silakan login terlebih dahulu." },
+        { status: 401 }
+      );
+    }
+
+    const rows = await db
+      .select()
+      .from(folderLinks)
+      .orderBy(desc(folderLinks.linkedAt));
+
+    return NextResponse.json({
+      folderLinks: rows,
+    });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Gagal memuat daftar tautan folder.",
+      },
+      { status: 500 }
+    );
+  }
+}
 
 function getDriveClient() {
   const jsonEnv = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
