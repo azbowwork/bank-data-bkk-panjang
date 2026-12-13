@@ -90,74 +90,110 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  if (!targetFolder.googleDriveFolderId?.trim()) {
+    return NextResponse.json(
+      {
+        error:
+          "Folder tujuan belum terhubung ke Google Drive (googleDriveFolderId kosong). Silakan sinkronkan folder terlebih dahulu.",
+      },
+      { status: 400 }
+    );
+  }
+
+  try {
   const arrayBuffer = await fileEntry.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
+    const buffer = Buffer.from(arrayBuffer);
 
-  const cleanFileName = fileEntry.name.trim() || "dokumen";
-  const mimeType = fileEntry.type?.trim() || "application/octet-stream";
+    const cleanFileName = fileEntry.name.trim() || "dokumen";
+    const mimeType = fileEntry.type?.trim() || "application/octet-stream";
 
-  const driveUpload = await uploadFileToDrive({
-    fileName: cleanFileName,
-    mimeType,
-    buffer,
-    folderId: targetFolder.googleDriveFolderId,
-  });
+    const driveUpload = await uploadFileToDrive({
+      fileName: cleanFileName,
+      mimeType,
+      buffer,
+      folderId: targetFolder.googleDriveFolderId,
+    });
 
-  const newDocId = crypto.randomUUID();
-  const now = new Date().toISOString();
-  const uploadedById = session.user.id || session.user.email;
-  const createdByLabel =
-    rawCreatedByLabel || session.user.name?.trim() || session.user.email;
-  const finalTitle =
-    rawTitle || cleanFileName.replace(/\.[^/.]+$/, "") || cleanFileName;
+    const newDocId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const uploadedById = session.user.id || session.user.email;
+    const createdByLabel =
+      rawCreatedByLabel || session.user.name?.trim() || session.user.email;
+    const finalTitle =
+      rawTitle || cleanFileName.replace(/\.[^/.]+$/, "") || cleanFileName;
 
-  await db.insert(documents).values({
-    id: newDocId,
-    title: finalTitle,
-    fileName: cleanFileName,
-    mimeType,
-    fileSizeBytes: fileEntry.size,
-    googleDriveFileId: driveUpload.id,
-    googleDriveViewLink: driveUpload.webViewLink,
-    folderId: targetFolder.id,
-    uploadedBy: uploadedById,
-    createdByLabel,
-    verificationStatus: "menunggu",
-    verificationNotes: null,
-    verifiedBy: null,
-    verifiedAt: null,
-    isArchived: 0,
-    createdAt: now,
-    updatedAt: now,
-  });
+    await db.insert(documents).values({
+      id: newDocId,
+      title: finalTitle,
+      fileName: cleanFileName,
+      mimeType,
+      fileSizeBytes: fileEntry.size,
+      googleDriveFileId: driveUpload.id,
+      googleDriveViewLink: driveUpload.webViewLink,
+      folderId: targetFolder.id,
+      uploadedBy: uploadedById,
+      createdByLabel,
+      verificationStatus: "menunggu",
+      verificationNotes: null,
+      verifiedBy: null,
+      verifiedAt: null,
+      isArchived: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-  await recordAuditLog({
-    actorId: session.user.id || null,
-    actorEmail: session.user.email,
-    action: "UPLOAD_DOCUMENT",
-    entityType: "document",
-    entityId: newDocId,
-    details: `Mengunggah '${finalTitle}' (${cleanFileName}) ke folder '${targetFolder.name}' (driveFileId=${driveUpload.id}).`,
-  });
+    await recordAuditLog({
+      actorId: session.user.id || null,
+      actorEmail: session.user.email,
+      action: "UPLOAD_DOCUMENT",
+      entityType: "document",
+      entityId: newDocId,
+      details: `Mengunggah '${finalTitle}' (${cleanFileName}) ke folder '${targetFolder.name}' (driveFileId=${driveUpload.id}).`,
+    });
 
   return NextResponse.json(
-    {
-      message: "Dokumen berhasil diunggah ke Google Drive dan tercatat di database.",
-      document: {
-        id: newDocId,
-        title: finalTitle,
-        fileName: cleanFileName,
-        mimeType,
-        fileSizeBytes: fileEntry.size,
-        googleDriveFileId: driveUpload.id,
-        googleDriveViewLink: driveUpload.webViewLink,
-        folderId: targetFolder.id,
-        uploadedBy: uploadedById,
-        createdByLabel,
-        verificationStatus: "menunggu",
-        createdAt: now,
+      {
+        message: "Dokumen berhasil diunggah ke Google Drive dan tercatat di database.",
+        document: {
+          id: newDocId,
+          title: finalTitle,
+          fileName: cleanFileName,
+          mimeType,
+          fileSizeBytes: fileEntry.size,
+          googleDriveFileId: driveUpload.id,
+          googleDriveViewLink: driveUpload.webViewLink,
+          folderId: targetFolder.id,
+          uploadedBy: uploadedById,
+          createdByLabel,
+          verificationStatus: "menunggu",
+          createdAt: now,
+        },
       },
-    },
-    { status: 201 }
-  );
+      { status: 201 }
+    );
+  } catch (err) {
+    const gaxiosMessage =
+      typeof err === "object" &&
+      err !== null &&
+      "response" in err &&
+      typeof (err as { response?: { data?: { error?: { message?: string } } } }).response?.data
+        ?.error?.message === "string"
+        ? (err as { response: { data: { error: { message: string } } } }).response.data.error
+            .message
+        : null;
+
+    const detail =
+      gaxiosMessage ||
+      (err instanceof Error ? err.message : "Kesalahan internal saat mengunggah dokumen.");
+
+    console.error("[POST /api/documents/upload] Error:", detail, err);
+
+    return NextResponse.json(
+      {
+        error: "Gagal mengunggah dokumen.",
+        detail,
+      },
+      { status: 500 }
+    );
+  }
 }
