@@ -3738,9 +3738,11 @@ export function BankDataDashboard({
 
       if (matchedRoot) {
         setSelectedPenilaianNodeId(matchedRoot.id);
+        const descendants = collectDescendantFolderIds(matchedRoot.id);
         setExpandedPenilaianFolderIds((prev) => {
           const next = new Set(prev);
           next.add(matchedRoot.id);
+          for (const dId of descendants) next.add(dId);
           return next;
         });
       } else {
@@ -5872,7 +5874,7 @@ export function BankDataDashboard({
                         </p>
                         {selectedPenilaianCategoryRoot ? (
                           <FolderTreeBranch
-                            parentId={selectedPenilaianCategoryRoot.parentId}
+                            parentId={selectedPenilaianCategoryRoot.id}
                             childrenByParent={childrenByParentAll}
                             selectedFolderId={selectedPenilaianNodeId}
                             onSelectFolder={(id) => setSelectedPenilaianNodeId(id)}
@@ -5953,98 +5955,7 @@ export function BankDataDashboard({
                     </div>
                   ) : null}
 
-                  <div className="pt-3 border-t border-slate-100 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-bold text-slate-800">
-                        Daftar Tautan Folder / Dokumen Penilaian ({folderLinksState.length})
-                      </p>
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => {
-                          void refreshFolderLinksList();
-                        }}
-                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
-                      >
-                        Muat Ulang Tautan
-                      </button>
-                    </div>
-
-                    {folderLinksState.length === 0 ? (
-                      <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/60 px-3 py-2.5 text-xs text-slate-500">
-                        Belum ada data tautan tercatat di daftar aplikasi. Gunakan tombol <strong>Sinkronkan Drive</strong> atau <strong>Muat Ulang Tautan</strong> jika tautan sudah dibuat di Google Drive.
-                      </p>
-                    ) : (
-                      <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200 bg-slate-50/40 px-3 text-xs">
-                        {folderLinksState.map((fl) => {
-                          const linkedDoc = docById.get(fl.documentId);
-                          const targetFolderObj = folderById.get(fl.targetFolderId);
-                          const targetPath =
-                            folderPathById.get(fl.targetFolderId) ??
-                            targetFolderObj?.name ??
-                            fl.targetFolderId;
-                          const sourcePath = linkedDoc
-                            ? getActualMasterDataFolderPath(
-                                linkedDoc,
-                                folderPathById,
-                                folderById,
-                                rawDocById,
-                                documents
-                              )
-                            : "-";
-                          const previewUrl = linkedDoc
-                            ? fl.googleDriveShortcutId
-                              ? `https://drive.google.com/file/d/${encodeURIComponent(fl.googleDriveShortcutId.trim())}/preview`
-                              : getDriveDocPreviewHref(linkedDoc)
-                            : null;
-                          const folderUrl = getDriveFolderUrl(
-                            targetFolderObj?.googleDriveFolderId
-                          );
-
-                          return (
-                            <div
-                              key={fl.id}
-                              className="py-2 flex flex-wrap items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <p className="font-semibold text-slate-900 truncate">
-                                  {linkedDoc
-                                    ? linkedDoc.fileName || linkedDoc.title
-                                    : `Dokumen (${fl.documentId})`}
-                                </p>
-                                <p className="text-[11px] text-slate-500 truncate">
-                                  Sumber: {sourcePath} → Tujuan: {targetPath}
-                                </p>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1.5">
-                                {previewUrl ? (
-                                  <a
-                                    href={previewUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="rounded bg-teal-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-teal-800"
-                                  >
-                                    Preview
-                                  </a>
-                                ) : null}
-                                {folderUrl ? (
-                                  <a
-                                    href={folderUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                                  >
-                                    Folder
-                                  </a>
-                                ) : null}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </div>
+                                  </div>
               </section>
 
               <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-4">
