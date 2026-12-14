@@ -738,6 +738,20 @@ function FolderTreeBranch({
                     }, 10);
                   };
 
+                  const findAncestorId = (): string | null => {
+                    const mappedParent = parentById?.get(node.id) ?? null;
+                    if (mappedParent) return mappedParent;
+                    if (depth > 0 && parentId) return parentId;
+                    for (let i = curIdx - 1; i >= 0; i--) {
+                      const candId = visibleIds[i];
+                      const candKids = childrenByParent.get(candId) ?? [];
+                      if (candKids.some((k) => k.id === node.id)) {
+                        return candId;
+                      }
+                    }
+                    return null;
+                  };
+
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
                     if (curIdx >= 0 && curIdx < visibleIds.length - 1) {
@@ -772,10 +786,10 @@ function FolderTreeBranch({
                       onToggleExpand(node.id);
                       focusAfterRender(node.id);
                     } else {
-                      const pId = parentById?.get(node.id) ?? null;
-                      if (pId && pId !== parentId) {
-                        onSelectFolder(pId);
-                        focusAfterRender(pId);
+                      const ancestorId = findAncestorId();
+                      if (ancestorId) {
+                        onSelectFolder(ancestorId);
+                        focusAfterRender(ancestorId);
                       }
                     }
                   }
