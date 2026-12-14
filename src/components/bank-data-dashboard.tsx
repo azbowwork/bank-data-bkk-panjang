@@ -710,86 +710,77 @@ function FolderTreeBranch({
 
               <button
                 type="button"
-                data-folder-tree-id={node.id}
-                onClick={(e) => {
+                data-folder-id={node.id}
+                onClick={() => {
                   onSelectFolder(node.id);
-                  (e.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
                 }}
                 onKeyDown={(e) => {
-                  const arrowKeys = ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"];
-                  if (!arrowKeys.includes(e.key)) return;
+                  const visibleIds: string[] = [];
+                  const collectVisible = (pKey: string | null) => {
+                    const list = childrenByParent.get(pKey) ?? [];
+                    for (const item of list) {
+                      visibleIds.push(item.id);
+                      const itemKids = childrenByParent.get(item.id) ?? [];
+                      if (itemKids.length > 0 && expandedIds.has(item.id)) {
+                        collectVisible(item.id);
+                      }
+                    }
+                  };
+                  collectVisible(depth === 0 ? parentId : (parentById?.get(node.id) ?? null));
 
-                  const treeContainer =
-                    (e.currentTarget.closest("[data-folder-tree-root]") as HTMLElement | null) ??
-                    document;
-                  const visibleButtons = Array.from(
-                    treeContainer.querySelectorAll<HTMLButtonElement>("button[data-folder-tree-id]")
-                  ).filter((btn) => btn.getClientRects().length > 0);
-                  const visibleIds = visibleButtons.map(
-                    (btn) => btn.getAttribute("data-folder-tree-id") || ""
-                  );
                   const curIdx = visibleIds.indexOf(node.id);
-
-                  const moveFocusTo = (targetId: string) => {
+                  const focusAfterRender = (targetId: string) => {
                     window.setTimeout(() => {
-                      requestAnimationFrame(() => {
-                        const el = treeContainer.querySelector<HTMLButtonElement>(
-                          `button[data-folder-tree-id="${targetId}"]`
-                        );
-                        if (el) {
-                          el.focus({ preventScroll: true });
-                        }
-                      });
-                    }, 0);
+                      const targetEl = document.querySelector<HTMLButtonElement>(
+                        `button[data-folder-id="${targetId}"]`
+                      );
+                      targetEl?.focus({ preventScroll: true });
+                    }, 10);
                   };
 
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
-                    e.stopPropagation();
                     if (curIdx >= 0 && curIdx < visibleIds.length - 1) {
                       const nextId = visibleIds[curIdx + 1];
                       onSelectFolder(nextId);
-                      moveFocusTo(nextId);
+                      focusAfterRender(nextId);
                     }
                   } else if (e.key === "ArrowUp") {
                     e.preventDefault();
-                    e.stopPropagation();
                     if (curIdx > 0) {
                       const prevId = visibleIds[curIdx - 1];
                       onSelectFolder(prevId);
-                      moveFocusTo(prevId);
+                      focusAfterRender(prevId);
                     }
                   } else if (e.key === "ArrowRight") {
                     e.preventDefault();
-                    e.stopPropagation();
                     if (hasKids) {
                       if (!expandedIds.has(node.id)) {
                         onToggleExpand(node.id);
-                        moveFocusTo(node.id);
+                        focusAfterRender(node.id);
                       } else {
                         const firstKid = (childrenByParent.get(node.id) ?? [])[0];
                         if (firstKid) {
                           onSelectFolder(firstKid.id);
-                          moveFocusTo(firstKid.id);
+                          focusAfterRender(firstKid.id);
                         }
                       }
                     }
                   } else if (e.key === "ArrowLeft") {
                     e.preventDefault();
-                    e.stopPropagation();
                     if (hasKids && expandedIds.has(node.id)) {
                       onToggleExpand(node.id);
-                      moveFocusTo(node.id);
+                      focusAfterRender(node.id);
                     } else {
                       const pId = parentById?.get(node.id) ?? null;
                       if (pId && pId !== parentId) {
                         onSelectFolder(pId);
-                        moveFocusTo(pId);
+                        focusAfterRender(pId);
                       }
                     }
                   }
                 }}
-                className="flex-1 min-w-0 flex items-center justify-between gap-2 py-0.5 text-left cursor-pointer focus:outline-none focus:ring-1 focus:ring-teal-500 rounded"
+                className="flex-1 min-w-0 flex items-center justify-between gap-2 py-0.5 text-left cursor-pointer"
               >
                 <span className="truncate">
                   {node.isLocked === 1 ? "🔒 " : hasKids ? "📂 " : "📄 "}
