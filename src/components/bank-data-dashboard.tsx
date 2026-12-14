@@ -1999,8 +1999,8 @@ export function BankDataDashboard({
     }
   }
 
-  async function handleSyncDriveFolders(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSyncDriveFolders(e?: React.FormEvent) {
+    e?.preventDefault();
     setBusyAction(true);
 
     try {
@@ -3300,14 +3300,14 @@ export function BankDataDashboard({
         pushNotice(
           "success",
           "Arsip Dipulihkan",
-          ${successCount} folder arsip beserta isinya berhasil dipulihkan.,
+          `${successCount} folder arsip beserta isinya berhasil dipulihkan.`,
           "folder"
         );
       } else if (successCount > 0) {
         pushNotice(
           "info",
           "Pemulihan Sebagian",
-          ${successCount} folder berhasil dipulihkan,  folder gagal dipulihkan.,
+          `${successCount} folder berhasil dipulihkan, ${failCount} folder gagal dipulihkan.`,
           "folder"
         );
       } else {
@@ -3367,14 +3367,14 @@ export function BankDataDashboard({
         pushNotice(
           "success",
           "Dihapus Permanen",
-          ${successCount} folder arsip beserta isinya dihapus permanen.,
+          `${successCount} folder arsip beserta isinya dihapus permanen.`,
           "delete"
         );
       } else if (successCount > 0) {
         pushNotice(
           "info",
           "Penghapusan Sebagian",
-          ${successCount} folder dihapus permanen,  folder gagal dihapus.,
+          `${successCount} folder dihapus permanen, ${failCount} folder gagal dihapus.`,
           "delete"
         );
       } else {
@@ -3394,7 +3394,7 @@ export function BankDataDashboard({
     }
   }
 
-  const toggleSelectDoc = useCallback((docId: string) => {"
+  const toggleSelectDoc = useCallback((docId: string) => {
     setSelectedDocIds((prev) =>
       prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
     );
@@ -5529,7 +5529,9 @@ export function BankDataDashboard({
             </div>
           ) : null}
 
-          $1
+          {activeTab === "archived" && canViewArchived ? (
+            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-2.5">
                 <div>
                   <h2 className="text-sm font-bold text-slate-900">
                     Arsip Folder &amp; Dokumen ({archivedFoldersList.length} folder)
@@ -5624,7 +5626,15 @@ export function BankDataDashboard({
                 </p>
               ) : (
                 <div className="divide-y divide-slate-200 text-xs">
-                  $1
+                  {archivedFoldersList.map((af) => {
+                    const subtreeIds = collectClientSubtreeIds(af.id);
+                    const subtreeSet = new Set(subtreeIds);
+                    const docsInside = documents.filter((d) =>
+                      subtreeSet.has(d.folderId)
+                    );
+                    const subfoldersInside = folders.filter(
+                      (f) => f.id !== af.id && subtreeSet.has(f.id)
+                    );
                     const isChecked = selectedArchivedFolderIds.includes(af.id);
 
                     return (
@@ -5640,23 +5650,30 @@ export function BankDataDashboard({
                               className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer"
                             />
                             <div className="space-y-1 min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-bold text-slate-900">
-                                📦 {af.name}
-                              </span>
-                              <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                                ARSIP
-                              </span>
-                              <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
-                                {subfoldersInside.length} subfolder •{" "}
-                                {docsInside.length} dokumen
-                              </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-bold text-slate-900">
+                                  📦 {af.name}
+                                </span>
+                                <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                  ARSIP
+                                </span>
+                                <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                  {subfoldersInside.length} subfolder •{" "}
+                                  {docsInside.length} dokumen
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                Jalur asal:{" "}
+                                {folderPathById.get(af.id) ?? af.name}
+                                {af.archivedBy ? ` • Diarsipkan oleh: ${af.archivedBy}` : ""}
+                                {af.archivedAt
+                                  ? ` • ${new Date(af.archivedAt).toLocaleString("id-ID")}`
+                                  : ""}
+                              </p>
                             </div>
-                            <p className="text-[11px] text-slate-500">
-                              Jalur asal:{" "}
-                              {folderPathById.get(af.id) ?? af.name}
-                              {af.archivedBy ? ` • Diarsipkan oleh: ${af.archivedBy}` : ""}
-                              $1</div>$2
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <button
                               type="button"
                               disabled={busyAction}
@@ -5710,7 +5727,6 @@ export function BankDataDashboard({
               )}
             </section>
           ) : null}
-
           {activeTab === "assessments" && canViewAssessmentMenu ? (
             <div className="space-y-5">
               <section className="rounded-xl border border-teal-200 bg-white p-4 shadow-2xs space-y-4">
