@@ -933,6 +933,10 @@ export function BankDataDashboard({
   );
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const verificationPanelRef = useRef<HTMLElement | null>(null);
+  const evaluatorAlertsRef = useRef<HTMLElement | null>(null);
+  const verificationPanelRef = useRef<HTMLElement | null>(null);
+  const evaluatorAlertsRef = useRef<HTMLElement | null>(null);
   const uploadSectionRef = useRef<HTMLElement | null>(null);
   const folderManageSectionRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1811,15 +1815,6 @@ export function BankDataDashboard({
   }
 
   function openLinkFolderModal(doc: DocumentItem) {
-    if (!isApprovedDocumentStatus(doc.verificationStatus)) {
-      pushNotice(
-        "error",
-        "Dokumen Belum Disetujui",
-        "Hanya dokumen yang sudah terverifikasi (VERIFIED) yang dapat ditautkan ke folder penilaian.",
-        "link"
-      );
-      return;
-    }
     setLinkingDoc(doc);
     setLinkTargetFolderId(penilaianTargetFolders[0]?.id ?? "");
   }
@@ -1924,17 +1919,14 @@ export function BankDataDashboard({
     );
 
     const docsInSourceFolder = documents.filter(
-      (d) =>
-        d.isArchived !== 1 &&
-        allowedFolderIds.has(d.folderId) &&
-        isApprovedDocumentStatus(d.verificationStatus)
+      (d) => d.isArchived !== 1 && allowedFolderIds.has(d.folderId)
     );
 
     if (docsInSourceFolder.length === 0) {
       pushNotice(
         "error",
-        "Tidak Ada Dokumen Terverifikasi",
-        "Hanya dokumen berstatus VERIFIED yang dapat ditautkan ke penilaian.",
+        "Tidak Ada Dokumen",
+        "Tidak ada dokumen aktif pada folder sumber yang dipilih.",
         "link"
       );
       return;
@@ -2379,15 +2371,6 @@ export function BankDataDashboard({
   async function handleLinkToPenilaianFolder(e: React.FormEvent) {
     e.preventDefault();
     if (!linkingDoc || !linkTargetFolderId) return;
-    if (!isApprovedDocumentStatus(linkingDoc.verificationStatus)) {
-      pushNotice(
-        "error",
-        "Dokumen Belum Disetujui",
-        "Hanya dokumen berstatus VERIFIED yang dapat ditautkan ke subfolder penilaian.",
-        "link"
-      );
-      return;
-    }
 
     setBusyAction(true);
     const targetFolderObj = folderById.get(linkTargetFolderId);
@@ -2615,16 +2598,7 @@ export function BankDataDashboard({
       return;
     }
 
-    const chosenDoc = docById.get(selectedDocForLink);
-    if (chosenDoc && !isApprovedDocumentStatus(chosenDoc.effectiveStatus)) {
-      pushNotice(
-        "error",
-        "Dokumen Belum Disetujui",
-        "Dokumen berstatus revisi/ditolak/menunggu tidak dapat ditautkan ke LKE.",
-        "link"
-      );
-      return;
-    }
+
 
     setBusyAction(true);
 
@@ -3415,19 +3389,8 @@ export function BankDataDashboard({
   }, []);
 
   function openBulkLinkModal(docsToLink: DocumentItem[]) {
-    const approvedOnly = docsToLink.filter((d) =>
-      isApprovedDocumentStatus(d.verificationStatus)
-    );
-    if (approvedOnly.length === 0) {
-      pushNotice(
-        "error",
-        "Tidak Ada Dokumen Disetujui",
-        "Pilih dokumen berstatus VERIFIED untuk ditautkan ke folder penilaian.",
-        "link"
-      );
-      return;
-    }
-    setBulkLinkingDocs(approvedOnly);
+    if (docsToLink.length === 0) return;
+    setBulkLinkingDocs(docsToLink);
     setBulkLinkTargetFolderId(penilaianTargetFolders[0]?.id ?? "");
   }
 
@@ -4260,8 +4223,17 @@ export function BankDataDashboard({
               <button
                 type="button"
                 onClick={() => {
-                  setShowVerificationBellPanel((prev) => !prev);
+                  const nextOpen = !showVerificationBellPanel;
+                  setShowVerificationBellPanel(nextOpen);
                   setShowEvaluatorAlerts(false);
+                  if (nextOpen) {
+                    requestAnimationFrame(() => {
+                      verificationPanelRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "start",
+                      });
+                    });
+                  }
                 }}
                 aria-label="Lonceng Verifikasi Dokumen"
                 title="Antrean Verifikasi Upload & Verifikasi Hapus"
@@ -4279,11 +4251,20 @@ export function BankDataDashboard({
               <button
                 type="button"
                 onClick={() => {
-                  setShowEvaluatorAlerts((prev) => !prev);
+                  const nextOpen = !showEvaluatorAlerts;
+                  setShowEvaluatorAlerts(nextOpen);
                   setShowVerificationBellPanel(false);
                   setEvaluatorAlerts((prev) =>
                     prev.map((item) => ({ ...item, read: true }))
                   );
+                  if (nextOpen) {
+                    requestAnimationFrame(() => {
+                      evaluatorAlertsRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "start",
+                      });
+                    });
+                  }
                 }}
                 className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 cursor-pointer flex items-center gap-1.5"
               >
@@ -4317,7 +4298,10 @@ export function BankDataDashboard({
                 type="button"
                 disabled={busyAction}
                 onClick={() => {
-                  void handleSyncDriveFolders();
+                  void handleSyncDriveFolders(); window.scrollTo({ top: 0, behavior: "smooth" });
+                  requestAnimationFrame(() => {
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  });
                 }}
                 className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
               >
@@ -4329,7 +4313,7 @@ export function BankDataDashboard({
 
         <main className="w-full max-w-7xl mx-auto p-4 sm:p-5 space-y-5">
           {canViewVerificationBell && showVerificationBellPanel ? (
-            <section className="rounded-xl border border-amber-200 bg-white p-4 shadow-sm space-y-3">
+            <section ref={verificationPanelRef} className="rounded-xl border border-amber-200 bg-white p-4 shadow-sm space-y-3 scroll-mt-20">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                 <div>
                   <h2 className="text-xs font-bold text-slate-900">
@@ -4431,7 +4415,7 @@ export function BankDataDashboard({
           ) : null}
 
           {canViewEvaluatorNotif && showEvaluatorAlerts ? (
-            <section className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 space-y-2.5">
+            <section ref={evaluatorAlertsRef} className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 space-y-2.5 scroll-mt-20">
               <div className="flex items-center justify-between gap-2 border-b border-indigo-200/70 pb-2">
                 <div>
                   <h2 className="text-xs font-bold text-indigo-950">
@@ -4575,7 +4559,7 @@ export function BankDataDashboard({
                                       Folder
                                     </a>
                                   ) : null}
-                                  {canLinkAssessment && approved ? (
+                                  {canLinkAssessment ? (
                                     <button
                                       type="button"
                                       onClick={() => openLinkFolderModal(doc)}
@@ -5141,7 +5125,7 @@ export function BankDataDashboard({
                                       Verifikasi
                                     </button>
                                   ) : null}
-                                  {canLinkAssessment && isVerified ? (
+                                  {canLinkAssessment ? (
                                     <button
                                       type="button"
                                       onClick={() => openLinkFolderModal(doc)}
@@ -5365,7 +5349,7 @@ export function BankDataDashboard({
                                     Folder
                                   </a>
                                 ) : null}
-                                {canLinkAssessment && isApproved ? (
+                                {canLinkAssessment ? (
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -5781,7 +5765,7 @@ export function BankDataDashboard({
                           : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                       }`}
                     >
-                      Tautkan Isi Dokumen Terverifikasi
+                      Tautkan Isi Dokumen
                     </button>
                   </div>
 
@@ -5835,7 +5819,7 @@ export function BankDataDashboard({
                     >
                       {folderLinkMode === "folder_shortcut"
                         ? "Buat Shortcut Folder"
-                        : "Tautkan Dokumen Terverifikasi"}
+                        : "Tautkan Dokumen"}
                     </button>
                   </div>
                 </form>
@@ -6043,11 +6027,7 @@ export function BankDataDashboard({
                           className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                         >
                           <option value="">-- Pilih Dokumen --</option>
-                          {sortedDocuments
-                            .filter((d) =>
-                              isApprovedDocumentStatus(d.effectiveStatus)
-                            )
-                            .map((d) => (
+                          {sortedDocuments.map((d) => (
                               <option key={d.id} value={d.id}>
                                 {d.fileName || d.title}
                               </option>
