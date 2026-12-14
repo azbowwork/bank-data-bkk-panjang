@@ -648,6 +648,7 @@ function FolderTreeBranch({
   expandedIds,
   onToggleExpand,
   depth = 0,
+  parentById,
 }: {
   parentId: string | null;
   childrenByParent: Map<string | null, FolderItem[]>;
@@ -657,6 +658,7 @@ function FolderTreeBranch({
   expandedIds: Set<string>;
   onToggleExpand: (id: string) => void;
   depth?: number;
+  parentById?: Map<string, string | null>;
 }) {
   const kids = childrenByParent.get(parentId) ?? [];
   if (kids.length === 0) return null;
@@ -710,8 +712,53 @@ function FolderTreeBranch({
                 type="button"
                 onClick={() => {
                   onSelectFolder(node.id);
-                  if (hasKids && !expandedIds.has(node.id)) {
-                    onToggleExpand(node.id);
+                }}
+                onKeyDown={(e) => {
+                  const visibleIds: string[] = [];
+                  const collectVisible = (pKey: string | null) => {
+                    const list = childrenByParent.get(pKey) ?? [];
+                    for (const item of list) {
+                      visibleIds.push(item.id);
+                      const itemKids = childrenByParent.get(item.id) ?? [];
+                      if (itemKids.length > 0 && expandedIds.has(item.id)) {
+                        collectVisible(item.id);
+                      }
+                    }
+                  };
+                  collectVisible(depth === 0 ? parentId : (parentById?.get(node.id) ?? null));
+
+                  const curIdx = visibleIds.indexOf(node.id);
+
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    if (curIdx >= 0 && curIdx < visibleIds.length - 1) {
+                      onSelectFolder(visibleIds[curIdx + 1]);
+                    }
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    if (curIdx > 0) {
+                      onSelectFolder(visibleIds[curIdx - 1]);
+                    }
+                  } else if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    if (hasKids) {
+                      if (!expandedIds.has(node.id)) {
+                        onToggleExpand(node.id);
+                      } else {
+                        const firstKid = (childrenByParent.get(node.id) ?? [])[0];
+                        if (firstKid) onSelectFolder(firstKid.id);
+                      }
+                    }
+                  } else if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    if (hasKids && expandedIds.has(node.id)) {
+                      onToggleExpand(node.id);
+                    } else {
+                      const pId = parentById?.get(node.id) ?? null;
+                      if (pId && pId !== parentId) {
+                        onSelectFolder(pId);
+                      }
+                    }
                   }
                 }}
                 className="flex-1 min-w-0 flex items-center justify-between gap-2 py-0.5 text-left cursor-pointer"
@@ -743,6 +790,7 @@ function FolderTreeBranch({
                   expandedIds={expandedIds}
                   onToggleExpand={onToggleExpand}
                   depth={depth + 1}
+                  parentById={parentById}
                 />
               </div>
             ) : null}
@@ -1006,17 +1054,13 @@ export function BankDataDashboard({
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploadFolderId, setUploadFolderId] = useState<string>("");
   const [uploadTitle, setUploadTitle] = useState("");
-  const [uploadCreatedByLabel, setUploadCreatedByLabel] = useState(
-    currentUserTimker ?? ""
-  );
+  const [uploadCreatedByLabel, setUploadCreatedByLabel] = useState("");
   const [replaceTargetDocId, setReplaceTargetDocId] = useState<string>("");
   const [selectedVerifierEmails, setSelectedVerifierEmails] = useState<string[]>(
     []
   );
 
-  useEffect(() => {
-    setUploadCreatedByLabel(currentUserTimker ?? "");
-  }, [currentUserTimker]);
+
 
   const [linkingDoc, setLinkingDoc] = useState<DocumentItem | null>(null);
   const [linkTargetFolderId, setLinkTargetFolderId] = useState<string>("");
@@ -1164,6 +1208,11 @@ export function BankDataDashboard({
   const canViewAuditLogs =
     isAdmin || userRolesList.some((r) => hasPermission(r, "view_audit_logs"));
 
+  const folderParentById = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const f of folders) map.set(f.id, f.parentId ?? null);
+    return map;
+  }, [folders]);
   const folderById = useMemo(() => {
     const map = new Map<string, FolderItem>();
     for (const f of folders) map.set(f.id, f);
@@ -2204,7 +2253,7 @@ export function BankDataDashboard({
         handleClearUploadFiles();
         setUploadTitle("");
         setReplaceTargetDocId("");
-        setUploadCreatedByLabel(currentUserTimker ?? "");
+        setUploadCreatedByLabel("");
         pushNotice(
           "success",
           "Upload Dokumen Berhasil",
@@ -3699,13 +3748,6 @@ export function BankDataDashboard({
 
       if (matchedRoot) {
         setSelectedPenilaianNodeId(matchedRoot.id);
-        const descendants = collectDescendantFolderIds(matchedRoot.id);
-        setExpandedPenilaianFolderIds((prev) => {
-          const next = new Set(prev);
-          next.add(matchedRoot.id);
-          for (const dId of descendants) next.add(dId);
-          return next;
-        });
       } else {
         setSelectedPenilaianNodeId("");
       }
@@ -3750,14 +3792,6 @@ export function BankDataDashboard({
     setSelectedTimkerId(timkerId);
     setExplorerFolderId(timkerId);
     setExpandedExplorerLinkDocId(null);
-    const descendants = collectDescendantFolderIds(timkerId);
-    setExpandedFolderIds((prev) => {
-      const next = new Set(prev);
-      for (const id of descendants) {
-        next.add(id);
-      }
-      return next;
-    });
   }
 
   return (
@@ -5249,6 +5283,7 @@ export function BankDataDashboard({
                       }}
                       docCountByFolder={docCountByFolder}
                       expandedIds={expandedFolderIds}
+                      parentById={folderParentById}
                       onToggleExpand={handleToggleExpandFolder}
                     />
                   </div>
@@ -5862,6 +5897,7 @@ export function BankDataDashboard({
                             onSelectFolder={(id) => setSelectedPenilaianNodeId(id)}
                             docCountByFolder={docCountByFolder}
                             expandedIds={expandedPenilaianFolderIds}
+                            parentById={folderParentById}
                             onToggleExpand={handleToggleExpandPenilaianFolder}
                           />
                         ) : (
