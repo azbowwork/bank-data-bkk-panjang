@@ -935,8 +935,6 @@ export function BankDataDashboard({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const verificationPanelRef = useRef<HTMLElement | null>(null);
   const evaluatorAlertsRef = useRef<HTMLElement | null>(null);
-  const verificationPanelRef = useRef<HTMLElement | null>(null);
-  const evaluatorAlertsRef = useRef<HTMLElement | null>(null);
   const uploadSectionRef = useRef<HTMLElement | null>(null);
   const folderManageSectionRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
