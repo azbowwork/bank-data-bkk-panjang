@@ -598,7 +598,7 @@ function CascadingFolderSelect({
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {levels.map((lvl, idx) => (
-            <div key={`${lvl.parentId ?? "root"}-${idx}`} className="space-y-1">
+            <div key={`${lvl.parentId ?? "root"}-${idx}`} data-folder-tree-root="true" className="space-y-1">
               <span className="block text-[11px] text-slate-500">
                 {idx === 0 ? "Kategori / Folder" : `Subfolder Level ${idx + 1}`}
               </span>
@@ -664,7 +664,7 @@ function FolderTreeBranch({
   if (kids.length === 0) return null;
 
   return (
-    <ul className="space-y-1">
+    <ul data-folder-tree-root="true" className="space-y-1">
       {kids.map((node) => {
         const isSelected = selectedFolderId === node.id;
         const count = docCountByFolder.get(node.id) ?? 0;
@@ -710,58 +710,86 @@ function FolderTreeBranch({
 
               <button
                 type="button"
-                onClick={() => {
+                data-folder-tree-id={node.id}
+                onClick={(e) => {
                   onSelectFolder(node.id);
+                  (e.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
                 }}
                 onKeyDown={(e) => {
-                  const visibleIds: string[] = [];
-                  const collectVisible = (pKey: string | null) => {
-                    const list = childrenByParent.get(pKey) ?? [];
-                    for (const item of list) {
-                      visibleIds.push(item.id);
-                      const itemKids = childrenByParent.get(item.id) ?? [];
-                      if (itemKids.length > 0 && expandedIds.has(item.id)) {
-                        collectVisible(item.id);
-                      }
-                    }
-                  };
-                  collectVisible(depth === 0 ? parentId : (parentById?.get(node.id) ?? null));
+                  const arrowKeys = ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"];
+                  if (!arrowKeys.includes(e.key)) return;
 
+                  const treeContainer =
+                    (e.currentTarget.closest("[data-folder-tree-root]") as HTMLElement | null) ??
+                    document;
+                  const visibleButtons = Array.from(
+                    treeContainer.querySelectorAll<HTMLButtonElement>("button[data-folder-tree-id]")
+                  ).filter((btn) => btn.getClientRects().length > 0);
+                  const visibleIds = visibleButtons.map(
+                    (btn) => btn.getAttribute("data-folder-tree-id") || ""
+                  );
                   const curIdx = visibleIds.indexOf(node.id);
+
+                  const moveFocusTo = (targetId: string) => {
+                    window.setTimeout(() => {
+                      requestAnimationFrame(() => {
+                        const el = treeContainer.querySelector<HTMLButtonElement>(
+                          `button[data-folder-tree-id="${targetId}"]`
+                        );
+                        if (el) {
+                          el.focus({ preventScroll: true });
+                        }
+                      });
+                    }, 0);
+                  };
 
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
+                    e.stopPropagation();
                     if (curIdx >= 0 && curIdx < visibleIds.length - 1) {
-                      onSelectFolder(visibleIds[curIdx + 1]);
+                      const nextId = visibleIds[curIdx + 1];
+                      onSelectFolder(nextId);
+                      moveFocusTo(nextId);
                     }
                   } else if (e.key === "ArrowUp") {
                     e.preventDefault();
+                    e.stopPropagation();
                     if (curIdx > 0) {
-                      onSelectFolder(visibleIds[curIdx - 1]);
+                      const prevId = visibleIds[curIdx - 1];
+                      onSelectFolder(prevId);
+                      moveFocusTo(prevId);
                     }
                   } else if (e.key === "ArrowRight") {
                     e.preventDefault();
+                    e.stopPropagation();
                     if (hasKids) {
                       if (!expandedIds.has(node.id)) {
                         onToggleExpand(node.id);
+                        moveFocusTo(node.id);
                       } else {
                         const firstKid = (childrenByParent.get(node.id) ?? [])[0];
-                        if (firstKid) onSelectFolder(firstKid.id);
+                        if (firstKid) {
+                          onSelectFolder(firstKid.id);
+                          moveFocusTo(firstKid.id);
+                        }
                       }
                     }
                   } else if (e.key === "ArrowLeft") {
                     e.preventDefault();
+                    e.stopPropagation();
                     if (hasKids && expandedIds.has(node.id)) {
                       onToggleExpand(node.id);
+                      moveFocusTo(node.id);
                     } else {
                       const pId = parentById?.get(node.id) ?? null;
                       if (pId && pId !== parentId) {
                         onSelectFolder(pId);
+                        moveFocusTo(pId);
                       }
                     }
                   }
                 }}
-                className="flex-1 min-w-0 flex items-center justify-between gap-2 py-0.5 text-left cursor-pointer"
+                className="flex-1 min-w-0 flex items-center justify-between gap-2 py-0.5 text-left cursor-pointer focus:outline-none focus:ring-1 focus:ring-teal-500 rounded"
               >
                 <span className="truncate">
                   {node.isLocked === 1 ? "🔒 " : hasKids ? "📂 " : "📄 "}
@@ -5516,7 +5544,7 @@ export function BankDataDashboard({
           {confirmPermanentFolder && canPermanentDelete ? (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
               <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-5 shadow-2xl space-y-4">
-                <div className="space-y-1">
+                <div data-folder-tree-root="true" className="space-y-1">
                   <span className="inline-block rounded bg-red-100 px-2 py-0.5 text-[10px] font-bold uppercase text-red-900">
                     KONFIRMASI HAPUS PERMANEN (KHUSUS ADMIN)
                   </span>
