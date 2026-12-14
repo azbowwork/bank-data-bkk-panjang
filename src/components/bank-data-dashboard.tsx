@@ -3926,53 +3926,6 @@ export function BankDataDashboard({
               </button>
             </div>
 
-            <div className="rounded-xl border border-white/15 bg-black/15 p-2.5 space-y-2">
-              <div className="text-[11px] space-y-0.5">
-                {currentUser.name ? (
-                  <div
-                    title={currentUser.name}
-                    className="font-bold truncate text-white"
-                  >
-                    {currentUser.name}
-                  </div>
-                ) : null}
-                <div
-                  title={currentUser.email}
-                  className="text-[10px] truncate text-emerald-100/90"
-                >
-                  {currentUser.email}
-                </div>
-                <div className="pt-1">
-                  <ActiveRoleSwitcher
-                    roles={userRolesList}
-                    activeRole={effectiveRole}
-                    variant="sidebar"
-                  />
-                </div>
-                <div className="pt-1 flex flex-wrap items-center gap-1">
-                  {currentUserTimker ? (
-                    <span className="inline-block rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                      {currentUserTimker}
-                    </span>
-                  ) : null}
-                  {currentUserCrossTeam ? (
-                    <span className="inline-block rounded bg-amber-400/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-100">
-                      Lintas Timker
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-
-              <form action={onSignOut}>
-                <button
-                  type="submit"
-                  className="w-full rounded-lg border border-white/25 bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-red-600 hover:border-red-500 cursor-pointer"
-                >
-                  Keluar
-                </button>
-              </form>
-            </div>
-
             <nav aria-label="Menu Modul" className="space-y-1 pt-1">
               <p className="px-2 text-[10px] font-bold uppercase tracking-wider text-emerald-200/80">
                 Menu
@@ -4029,6 +3982,54 @@ export function BankDataDashboard({
                   })}
               </div>
             </nav>
+            <div className="mt-auto pt-3">
+              <div className="rounded-xl border border-white/15 bg-black/15 p-2.5 space-y-2">
+                <div className="text-[11px] space-y-0.5">
+                  {currentUser.name ? (
+                    <div
+                      title={currentUser.name}
+                      className="font-bold truncate text-white"
+                    >
+                      {currentUser.name}
+                    </div>
+                  ) : null}
+                  <div
+                    title={currentUser.email}
+                    className="text-[10px] truncate text-emerald-100/90"
+                  >
+                    {currentUser.email}
+                  </div>
+                  <div className="pt-1">
+                    <ActiveRoleSwitcher
+                      roles={userRolesList}
+                      activeRole={effectiveRole}
+                      variant="sidebar"
+                    />
+                  </div>
+                  <div className="pt-1 flex flex-wrap items-center gap-1">
+                    {currentUserTimker ? (
+                      <span className="inline-block rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        {currentUserTimker}
+                      </span>
+                    ) : null}
+                    {currentUserCrossTeam ? (
+                      <span className="inline-block rounded bg-amber-400/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-100">
+                        Lintas Timker
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                <form action={onSignOut}>
+                  <button
+                    type="submit"
+                    className="w-full rounded-lg border border-white/25 bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-red-600 hover:border-red-500 cursor-pointer"
+                  >
+                    Keluar
+                  </button>
+                </form>
+              </div>
+            </div>
           </div>
         </aside>
       ) : null}
@@ -5003,7 +5004,7 @@ export function BankDataDashboard({
                                       Folder
                                     </a>
                                   ) : null}
-                                  {canUserVerifySpecificDoc(doc) ? (
+                                  {canUserVerifySpecificDoc(doc) && !isVerified ? (
                                     <button
                                       type="button"
                                       onClick={() =>
