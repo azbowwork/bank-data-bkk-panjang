@@ -897,6 +897,8 @@ export function BankDataDashboard({
   >(null);
 
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [selectedArchivedFolderIds, setSelectedArchivedFolderIds] = useState<string[]>([]);
+  const [confirmBulkPermanentDelete, setConfirmBulkPermanentDelete] = useState(false);
   const [bulkLinkingDocs, setBulkLinkingDocs] = useState<DocumentItem[]>([]);
   const [bulkLinkTargetFolderId, setBulkLinkTargetFolderId] =
     useState<string>("");
@@ -3222,7 +3224,177 @@ export function BankDataDashboard({
     }
   }
 
-  const toggleSelectDoc = useCallback((docId: string) => {
+  const toggleSelectArchivedFolder = useCallback((folderId: string) => {
+    setSelectedArchivedFolderIds((prev) =>
+      prev.includes(folderId)
+        ? prev.filter((id) => id !== folderId)
+        : [...prev, folderId]
+    );
+  }, []);
+
+  const toggleSelectAllArchivedFolders = useCallback(() => {
+    setSelectedArchivedFolderIds((prev) => {
+      const allIds = archivedFoldersList.map((f) => f.id);
+      if (allIds.length === 0) return [];
+      const allSelected = allIds.every((id) => prev.includes(id));
+      return allSelected ? [] : allIds;
+    });
+  }, [archivedFoldersList]);
+
+  async function handleBulkRestoreArchivedFolders() {
+    if (!canViewArchived || busyAction || selectedArchivedFolderIds.length === 0) return;
+    setBusyAction(true);
+
+    const targets = archivedFoldersList.filter((f) =>
+      selectedArchivedFolderIds.includes(f.id)
+    );
+    let successCount = 0;
+    let failCount = 0;
+
+    try {
+      for (const folder of targets) {
+        const subtreeIds = collectClientSubtreeIds(folder.id);
+        const subtreeSet = new Set(subtreeIds);
+        try {
+                    const res = await fetch(
+            `/api/folders/${encodeURIComponent(folder.id)}/restore`,
+            { method: "POST" }
+          );
+          if (!res.ok) {
+            failCount += 1;
+            continue;
+          }
+          successCount += 1;
+          setFolders((prev) =>
+            prev.map((f) => {
+              if (!subtreeSet.has(f.id)) return f;
+              const parentObj = f.parentId
+                ? prev.find((p) => p.id === f.parentId)
+                : null;
+              return {
+                ...f,
+                parentId: parentObj && parentObj.isArchived === 1 ? null : f.parentId,
+                isArchived: 0,
+                archivedAt: null,
+                archivedBy: null,
+              };
+            })
+          );
+          setDocuments((prev) =>
+            prev.map((d) =>
+              subtreeSet.has(d.folderId)
+                ? { ...d, isArchived: 0, archivedAt: null, archivedBy: null }
+                : d
+            )
+          );
+        } catch {
+          failCount += 1;
+        }
+      }
+
+      setSelectedArchivedFolderIds((prev) =>
+        prev.filter((id) => !targets.some((t) => t.id === id))
+      );
+
+      if (successCount > 0 && failCount === 0) {
+        pushNotice(
+          "success",
+          "Arsip Dipulihkan",
+          ${successCount} folder arsip beserta isinya berhasil dipulihkan.,
+          "folder"
+        );
+      } else if (successCount > 0) {
+        pushNotice(
+          "info",
+          "Pemulihan Sebagian",
+          ${successCount} folder berhasil dipulihkan,  folder gagal dipulihkan.,
+          "folder"
+        );
+      } else {
+        pushNotice(
+          "error",
+          "Pulihkan Arsip Gagal",
+          "Gagal memulihkan folder arsip yang dipilih.",
+          "folder"
+        );
+      }
+
+      if (successCount > 0) {
+        await refreshAuditLogs();
+      }
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleBulkPermanentDeleteArchivedFolders() {
+    if (!canPermanentDelete || busyAction || selectedArchivedFolderIds.length === 0) return;
+    setBusyAction(true);
+
+    const targets = archivedFoldersList.filter((f) =>
+      selectedArchivedFolderIds.includes(f.id)
+    );
+    let successCount = 0;
+    let failCount = 0;
+
+    try {
+      for (const folder of targets) {
+        const subtreeIds = collectClientSubtreeIds(folder.id);
+        const subtreeSet = new Set(subtreeIds);
+        try {
+                    const res = await fetch(
+            `/api/folders/${encodeURIComponent(folder.id)}/permanent`,
+            { method: "DELETE" }
+          );
+          if (!res.ok) {
+            failCount += 1;
+            continue;
+          }
+          successCount += 1;
+          setFolders((prev) => prev.filter((f) => !subtreeSet.has(f.id)));
+          setDocuments((prev) => prev.filter((d) => !subtreeSet.has(d.folderId)));
+        } catch {
+          failCount += 1;
+        }
+      }
+
+      setSelectedArchivedFolderIds((prev) =>
+        prev.filter((id) => !targets.some((t) => t.id === id))
+      );
+      setConfirmBulkPermanentDelete(false);
+
+      if (successCount > 0 && failCount === 0) {
+        pushNotice(
+          "success",
+          "Dihapus Permanen",
+          ${successCount} folder arsip beserta isinya dihapus permanen.,
+          "delete"
+        );
+      } else if (successCount > 0) {
+        pushNotice(
+          "info",
+          "Penghapusan Sebagian",
+          ${successCount} folder dihapus permanen,  folder gagal dihapus.,
+          "delete"
+        );
+      } else {
+        pushNotice(
+          "error",
+          "Hapus Permanen Gagal",
+          "Gagal menghapus permanen folder arsip yang dipilih.",
+          "delete"
+        );
+      }
+
+      if (successCount > 0) {
+        await refreshAuditLogs();
+      }
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  const toggleSelectDoc = useCallback((docId: string) => {"
     setSelectedDocIds((prev) =>
       prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
     );
@@ -4135,10 +4307,13 @@ export function BankDataDashboard({
             {canSyncFolders ? (
               <button
                 type="button"
-                onClick={jumpToManageFolders}
-                className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 cursor-pointer"
+                disabled={busyAction}
+                onClick={() => {
+                  void handleSyncDriveFolders();
+                }}
+                className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
               >
-                Sinkronisasi Folder
+                {busyAction ? "Menyinkronkan..." : "Sinkronisasi Folder"}
               </button>
             ) : null}
           </div>
@@ -4665,63 +4840,6 @@ export function BankDataDashboard({
                   </section>
                 ) : null}
               </div>
-
-              {canSyncFolders ? (
-                <section
-                  ref={folderManageSectionRef}
-                  className="rounded-xl border border-amber-200 border-t-4 border-t-amber-600 bg-amber-50/50 p-4 shadow-2xs space-y-4"
-                >
-                  <div className="flex items-start justify-between gap-2 border-b border-amber-200/70 pb-2">
-                    <div>
-                      <h2 className="text-sm font-bold text-amber-950">
-                        Sinkronisasi Folder
-                      </h2>
-                      <p className="text-[11px] text-slate-600 mt-0.5">
-                        Buat folder langsung di Google Drive lalu sinkronkan
-                        folder &amp; file ke aplikasi.
-                      </p>
-                    </div>
-                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                      SINKRONISASI
-                    </span>
-                  </div>
-
-                  <form
-                    onSubmit={handleSyncDriveFolders}
-                    className="space-y-2.5 rounded-lg border border-amber-200/80 bg-white/80 p-3"
-                  >
-                    <p className="text-xs font-bold text-amber-950">
-                      Sinkronisasi Folder &amp; File dari Google Drive
-                    </p>
-                    <input
-                      type="text"
-                      value={syncRootDriveId}
-                      onChange={(e) => setSyncRootDriveId(e.target.value)}
-                      placeholder="Root Drive Folder ID (opsional)"
-                      className="w-full rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs"
-                    />
-                    <select
-                      value={syncCategory}
-                      onChange={(e) =>
-                        setSyncCategory(
-                          e.target.value as "master_data" | "penilaian"
-                        )
-                      }
-                      className="w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-medium"
-                    >
-                      <option value="master_data">master_data</option>
-                      <option value="penilaian">penilaian</option>
-                    </select>
-                    <button
-                      type="submit"
-                      disabled={busyAction}
-                      className="w-full rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
-                    >
-                      {busyAction ? "Menyinkronkan..." : "Sinkronkan Drive"}
-                    </button>
-                  </form>
-                </section>
-              ) : null}
 
               <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
@@ -5411,9 +5529,7 @@ export function BankDataDashboard({
             </div>
           ) : null}
 
-          {activeTab === "archived" && canViewArchived ? (
-            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+          $1
                 <div>
                   <h2 className="text-sm font-bold text-slate-900">
                     Arsip Folder &amp; Dokumen ({archivedFoldersList.length} folder)
@@ -5424,7 +5540,83 @@ export function BankDataDashboard({
                     untuk <strong>Admin</strong>.
                   </p>
                 </div>
+
+                {archivedFoldersList.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={toggleSelectAllArchivedFolders}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      {archivedFoldersList.every((f) =>
+                        selectedArchivedFolderIds.includes(f.id)
+                      )
+                        ? "Batal Pilih Semua"
+                        : "Pilih Semua"}
+                    </button>
+
+                    {selectedArchivedFolderIds.length > 0 ? (
+                      <>
+                        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+                          {selectedArchivedFolderIds.length} dipilih
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => {
+                            void handleBulkRestoreArchivedFolders();
+                          }}
+                          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          Pulihkan ({selectedArchivedFolderIds.length})
+                        </button>
+                        {canPermanentDelete ? (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => setConfirmBulkPermanentDelete(true)}
+                            className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                          >
+                            Hapus Permanen ({selectedArchivedFolderIds.length})
+                          </button>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
+
+              {confirmBulkPermanentDelete && canPermanentDelete ? (
+                <div className="rounded-lg border border-red-300 bg-red-50 p-3 space-y-2 text-xs">
+                  <p className="font-bold text-red-900">
+                    Konfirmasi Hapus Permanen Massal ({selectedArchivedFolderIds.length} folder)
+                  </p>
+                  <p className="text-[11px] text-red-800">
+                    Folder terpilih beserta seluruh subfolder dan dokumen di dalamnya akan dihapus permanen dari database dan tidak dapat dikembalikan.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => {
+                        void handleBulkPermanentDeleteArchivedFolders();
+                      }}
+                      className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {busyAction ? "Menghapus..." : "Ya, Hapus Permanen Terpilih"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => setConfirmBulkPermanentDelete(false)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               {archivedFoldersList.length === 0 ? (
                 <p className="py-6 text-center text-xs text-slate-500">
@@ -5432,20 +5624,22 @@ export function BankDataDashboard({
                 </p>
               ) : (
                 <div className="divide-y divide-slate-200 text-xs">
-                  {archivedFoldersList.map((af) => {
-                    const subtreeIds = collectClientSubtreeIds(af.id);
-                    const subtreeSet = new Set(subtreeIds);
-                    const docsInside = documents.filter((d) =>
-                      subtreeSet.has(d.folderId)
-                    );
-                    const subfoldersInside = folders.filter(
-                      (f) => f.id !== af.id && subtreeSet.has(f.id)
-                    );
+                  $1
+                    const isChecked = selectedArchivedFolderIds.includes(af.id);
 
                     return (
                       <div key={af.id} className="py-3 space-y-2.5">
                         <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="space-y-1 min-w-0">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              disabled={busyAction}
+                              onChange={() => toggleSelectArchivedFolder(af.id)}
+                              aria-label={`Pilih folder arsip ${af.name}`}
+                              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer"
+                            />
+                            <div className="space-y-1 min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-bold text-slate-900">
                                 📦 {af.name}
@@ -5462,13 +5656,7 @@ export function BankDataDashboard({
                               Jalur asal:{" "}
                               {folderPathById.get(af.id) ?? af.name}
                               {af.archivedBy ? ` • Diarsipkan oleh: ${af.archivedBy}` : ""}
-                              {af.archivedAt
-                                ? ` • ${new Date(af.archivedAt).toLocaleString("id-ID")}`
-                                : ""}
-                            </p>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              $1</div>$2
                             <button
                               type="button"
                               disabled={busyAction}
