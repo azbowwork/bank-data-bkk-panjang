@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { desc, eq, inArray } from "drizzle-orm";
+import { desc, eq, inArray, or } from "drizzle-orm";
 import crypto from "node:crypto";
 import { auth } from "@/auth";
 import { db } from "@/db";
-import { documents, folders } from "@/db/schema";
+import {
+  documentAssessmentLinks,
+  documents,
+  folderLinks,
+  folders,
+} from "@/db/schema";
 import { listDriveFilesInFolder, listDriveFolders } from "@/lib/google-drive";
 import { recordAuditLog } from "@/lib/audit";
 
@@ -385,27 +390,89 @@ export async function POST(req: NextRequest) {
         .where(inArray(documents.id, missingDocsIds));
     }
 
+    // Bersihkan relasi tautan yatim untuk dokumen & folder yang terarsip serta shortcut Drive yang hilang
+    const orphanedDocIds = Array.from(
+      new Set([...docsInArchivedFoldersIds, ...missingDocsIds])
+    );
+    const archivedFolderIdList = Array.from(archivedFolderIds);
+
+    const activeDriveFileIds = new Set<string>();
+    for (const fileIdSet of activeFileIdsByFolder.values()) {
+      for (const fid of fileIdSet) {
+        activeDriveFileIds.add(fid);
+      }
+    }
+
+    const allFolderLinks = await db.select().from(folderLinks);
+    const staleShortcutLinkIds = allFolderLinks
+      .filter(
+        (row) =>
+          Boolean(row.googleDriveShortcutId) &&
+          !activeDriveFileIds.has(row.googleDriveShortcutId as string)
+      )
+      .map((row) => row.id);
+
+    const folderLinkConditions = [];
+    if (orphanedDocIds.length > 0) {
+      folderLinkConditions.push(inArray(folderLinks.documentId, orphanedDocIds));
+    }
+    if (archivedFolderIdList.length > 0) {
+      folderLinkConditions.push(
+        inArray(folderLinks.targetFolderId, archivedFolderIdList)
+      );
+    }
+    if (staleShortcutLinkIds.length > 0) {
+      folderLinkConditions.push(inArray(folderLinks.id, staleShortcutLinkIds));
+    }
+
+    let cleanedFolderLinksCount = 0;
+    if (folderLinkConditions.length > 0) {
+      const whereClause =
+        folderLinkConditions.length === 1
+          ? folderLinkConditions[0]
+          : or(...folderLinkConditions);
+      const deletedFolderLinks = await db
+        .delete(folderLinks)
+        .where(whereClause)
+        .returning({ id: folderLinks.id });
+      cleanedFolderLinksCount = deletedFolderLinks.length;
+    }
+
+    let cleanedAssessmentLinksCount = 0;
+    if (orphanedDocIds.length > 0) {
+      const deletedAssessmentLinks = await db
+        .delete(documentAssessmentLinks)
+        .where(inArray(documentAssessmentLinks.documentId, orphanedDocIds))
+        .returning({ id: documentAssessmentLinks.id });
+      cleanedAssessmentLinksCount = deletedAssessmentLinks.length;
+    }
+
     await recordAuditLog({
       actorId: session.user.id || null,
       actorEmail,
       action: "SYNC_DRIVE_FOLDERS",
       entityType: "folder",
       entityId: rootFolderId ?? "all-shared-folders",
-      details: `Sinkronisasi ${syncedFoldersCount} folder dan ${syncedFilesCount} file dari Google Drive; arsip folder: ${newlyArchivedFolderIds.size}.`,
+      details: `Sinkronisasi ${syncedFoldersCount} folder dan ${syncedFilesCount} file dari Google Drive; arsip folder: ${newlyArchivedFolderIds.size}; pembersihan tautan: ${cleanedFolderLinksCount} folder_links, ${cleanedAssessmentLinksCount} assessment_links.`,
     });
 
-    const [updatedFolders, updatedDocuments] = await Promise.all([
-      db.select().from(folders),
-      db.select().from(documents).orderBy(desc(documents.createdAt)),
-    ]);
+    const [updatedFolders, updatedDocuments, updatedFolderLinks] =
+      await Promise.all([
+        db.select().from(folders),
+        db.select().from(documents).orderBy(desc(documents.createdAt)),
+        db.select().from(folderLinks),
+      ]);
 
     return NextResponse.json({
       success: true,
       syncedFoldersCount,
       syncedFilesCount,
       archivedFoldersCount: newlyArchivedFolderIds.size,
+      cleanedFolderLinksCount,
+      cleanedAssessmentLinksCount,
       folders: updatedFolders,
       documents: updatedDocuments,
+      folderLinks: updatedFolderLinks,
       message: `Berhasil menyinkronkan ${syncedFoldersCount} folder/subfolder dan ${syncedFilesCount} file dari Google Drive.`,
     });
   } catch (error) {
