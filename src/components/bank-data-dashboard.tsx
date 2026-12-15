@@ -2666,7 +2666,121 @@ export function BankDataDashboard({
     lkeSearchQuery,
   ]);
 
-    async function handleClearAllLinks(linkIds?: string[]) {
+      const __unlinkRoleText = String(
+    typeof currentUserRole !== "undefined"
+      ? currentUserRole
+      : typeof activeRole !== "undefined"
+        ? activeRole
+        : ""
+  ).toLowerCase();
+
+  const isPrivilegedUnlinker = [
+    "admin",
+    "katim",
+    "verifikator",
+  ].some((r) => __unlinkRoleText.includes(r));
+
+  function canUnlinkAssessmentItem(linkItem?: {
+    createdById?: string | null;
+    createdByEmail?: string | null;
+    createdByName?: string | null;
+    linkedById?: string | null;
+    linkedByEmail?: string | null;
+    linkedByName?: string | null;
+    userId?: string | null;
+    actorId?: string | null;
+  } | null): boolean {
+    if (isPrivilegedUnlinker) return true;
+    if (!linkItem) return false;
+
+    const actorSet = new Set(
+      [
+        typeof currentUserId !== "undefined" ? currentUserId : null,
+        typeof currentUserEmail !== "undefined" ? currentUserEmail : null,
+        typeof currentUserName !== "undefined" ? currentUserName : null,
+        typeof session !== "undefined" ? session?.user?.id : null,
+        typeof session !== "undefined" ? session?.user?.email : null,
+        typeof session !== "undefined" ? session?.user?.name : null,
+      ]
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .map((v) => v.trim().toLowerCase())
+    );
+
+    const ownerList = [
+      linkItem.createdById,
+      linkItem.createdByEmail,
+      linkItem.createdByName,
+      linkItem.linkedById,
+      linkItem.linkedByEmail,
+      linkItem.linkedByName,
+      linkItem.userId,
+      linkItem.actorId,
+    ]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .map((v) => v.trim().toLowerCase());
+
+    if (actorSet.size === 0 || ownerList.length === 0) return false;
+    return ownerList.some((o) => actorSet.has(o));
+  }
+
+  async function handleUnlinkAssessment(
+    linkId: string,
+    linkItem?: {
+      createdById?: string | null;
+      createdByEmail?: string | null;
+      createdByName?: string | null;
+      linkedById?: string | null;
+      linkedByEmail?: string | null;
+      linkedByName?: string | null;
+      userId?: string | null;
+      actorId?: string | null;
+    } | null
+  ) {
+    if (!canUnlinkAssessmentItem(linkItem)) {
+      window.alert(
+        "Anda hanya dapat melepaskan tautan yang dibuat oleh akun Anda sendiri (kecuali Admin, Katim, atau Verifikator)."
+      );
+      return;
+    }
+    if (!linkId) return;
+
+    const okConfirm = window.confirm(
+      "Lepaskan tautan dokumen ini dari penilaian/folder? Dokumen sumber tidak akan dihapus."
+    );
+    if (!okConfirm) return;
+
+    try {
+      let res = await fetch(
+        `/api/assessments/link?id=${encodeURIComponent(linkId)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok && res.status === 404) {
+        res = await fetch(
+          `/api/assessments/link/${encodeURIComponent(linkId)}`,
+          { method: "DELETE" }
+        );
+      }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(
+          (errData as { error?: string; message?: string }).error ||
+            (errData as { error?: string; message?: string }).message ||
+            "Gagal melepaskan tautan."
+        );
+      }
+
+      if (typeof loadDashboardData === "function") {
+        await loadDashboardData();
+      } else {
+        window.location.reload();
+      }
+    } catch (err) {
+      window.alert(
+        err instanceof Error ? err.message : "Terjadi kesalahan saat melepas tautan."
+      );
+    }
+  }
+async function handleClearAllLinks(linkIds?: string[]) {
     const confirmed = window.confirm(
       "Yakin ingin menghapus SEMUA tautan di aplikasi? Dokumen/folder sumber tidak akan dihapus."
     );
