@@ -2666,12 +2666,18 @@ export function BankDataDashboard({
     lkeSearchQuery,
   ]);
 
-      const __unlinkRoleText = String(
-    typeof currentUserRole !== "undefined"
-      ? currentUserRole
-      : typeof activeRole !== "undefined"
-        ? activeRole
-        : ""
+  const __currentUserObj = (
+    typeof currentUser !== "undefined" && currentUser && typeof currentUser === "object"
+      ? currentUser
+      : {}
+  ) as Record<string, unknown>;
+
+  const __unlinkRoleText = String(
+    __currentUserObj.activeRole ??
+      __currentUserObj.role ??
+      __currentUserObj.roleName ??
+      __currentUserObj.userRole ??
+      ""
   ).toLowerCase();
 
   const isPrivilegedUnlinker = [
@@ -2680,32 +2686,123 @@ export function BankDataDashboard({
     "verifikator",
   ].some((r) => __unlinkRoleText.includes(r));
 
-  const __currentUserObj = (
-    typeof currentUser !== "undefined" && currentUser && typeof currentUser === "object"
-      ? currentUser
-      : {}
-  ) as Record<string, unknown>;
+  function canUnlinkAssessmentItem(linkItem?: {
+    createdById?: string | null;
+    createdByEmail?: string | null;
+    createdByName?: string | null;
+    linkedById?: string | null;
+    linkedByEmail?: string | null;
+    linkedByName?: string | null;
+    userId?: string | null;
+    actorId?: string | null;
+  } | null): boolean {
+    if (isPrivilegedUnlinker) return true;
+    if (!linkItem) return false;
 
+    const actorSet = new Set(
+      [
+        __currentUserObj.id,
+        __currentUserObj.userId,
+        __currentUserObj.email,
+        __currentUserObj.name,
+        __currentUserObj.fullName,
+        __currentUserObj.username,
+      ]
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .map((v) => v.trim().toLowerCase())
+    );
 
-        if (newlyLinked.length > 0) {
-          const addedRows: AssessmentLinkItem[] = newlyLinked.map((itemId) => ({
-            id: `${selectedDocForLink}-${itemId}-${Date.now()}`,
-            documentId: selectedDocForLink,
-            assessmentItemId: itemId,
-            linkedBy: currentUser.id,
-            linkedAt: new Date().toISOString(),
-          }));
-          setLinks((prev) => [...prev, ...addedRows]);
-        }
-        setSelectedAssessmentIds([]);
-        pushNotice(
-          "success",
-          "Penautan LKE Berhasil",
-          data.message || "Tautan item penilaian LKE tersimpan.",
-          "link"
+    const ownerList = [
+      linkItem.createdById,
+      linkItem.createdByEmail,
+      linkItem.createdByName,
+      linkItem.linkedById,
+      linkItem.linkedByEmail,
+      linkItem.linkedByName,
+      linkItem.userId,
+      linkItem.actorId,
+    ]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .map((v) => v.trim().toLowerCase());
+
+    if (actorSet.size === 0 || ownerList.length === 0) return false;
+    return ownerList.some((o) => actorSet.has(o));
+  }
+
+  async function handleUnlinkAssessment(
+    linkId: string,
+    linkItem?: {
+      createdById?: string | null;
+      createdByEmail?: string | null;
+      createdByName?: string | null;
+      linkedById?: string | null;
+      linkedByEmail?: string | null;
+      linkedByName?: string | null;
+      userId?: string | null;
+      actorId?: string | null;
+    } | null
+  ) {
+    if (!canUnlinkAssessmentItem(linkItem)) {
+      window.alert(
+        "Anda hanya dapat melepaskan tautan yang dibuat oleh akun Anda sendiri (kecuali Admin, Katim, atau Verifikator)."
+      );
+      return;
+    }
+    if (!linkId) return;
+
+    const okConfirm = window.confirm(
+      "Lepaskan tautan dokumen ini dari penilaian/folder? Dokumen sumber tidak akan dihapus."
+    );
+    if (!okConfirm) return;
+
+    try {
+      let res = await fetch(
+        `/api/assessments/link?id=${encodeURIComponent(linkId)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok && res.status === 404) {
+        res = await fetch(
+          `/api/assessments/link/${encodeURIComponent(linkId)}`,
+          { method: "DELETE" }
         );
-        await refreshAuditLogs();
       }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(
+          (errData as { error?: string; message?: string }).error ||
+            (errData as { error?: string; message?: string }).message ||
+            "Gagal melepaskan tautan."
+        );
+      }
+
+      window.location.reload();
+    } catch (err) {
+      window.alert(
+        err instanceof Error ? err.message : "Terjadi kesalahan saat melepas tautan."
+      );
+    }
+  }
+
+  async function handleLinkAssessments(newlyLinked: string[] = [], message?: string) {
+    try {
+      if (newlyLinked.length > 0) {
+        const addedRows: AssessmentLinkItem[] = newlyLinked.map((itemId) => ({
+          id: `${selectedDocForLink}-${itemId}-${Date.now()}`,
+          documentId: selectedDocForLink,
+          assessmentItemId: itemId,
+          linkedBy: String(__currentUserObj.id ?? ""),
+          linkedAt: new Date().toISOString(),
+        }));
+        setLinks((prev) => [...prev, ...addedRows]);
+      }
+      setSelectedAssessmentIds([]);
+      pushNotice(
+        "success",
+        "Penautan LKE Berhasil",
+        message || "Tautan item penilaian LKE tersimpan.",
+        "link"
+      );
+      await refreshAuditLogs();
     } catch {
       pushNotice(
         "error",
