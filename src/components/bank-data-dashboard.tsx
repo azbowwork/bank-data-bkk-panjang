@@ -2783,7 +2783,21 @@ export function BankDataDashboard({
     }
   }
 
-  async function handleLinkAssessments(newlyLinked: string[] = [], message?: string) {
+  async function handleLinkAssessments(
+    eventOrLinked?: unknown,
+    message?: string
+  ) {
+    if (
+      eventOrLinked &&
+      typeof eventOrLinked === "object" &&
+      "preventDefault" in eventOrLinked &&
+      typeof (eventOrLinked as { preventDefault?: unknown }).preventDefault === "function"
+    ) {
+      (eventOrLinked as { preventDefault: () => void }).preventDefault();
+    }
+    const newlyLinked: string[] = Array.isArray(eventOrLinked)
+      ? (eventOrLinked as string[])
+      : [];
     try {
       if (newlyLinked.length > 0) {
         const addedRows: AssessmentLinkItem[] = newlyLinked.map((itemId) => ({
