@@ -2666,7 +2666,49 @@ export function BankDataDashboard({
     lkeSearchQuery,
   ]);
 
-  async function handleLinkAssessments(e: React.FormEvent) {
+    async function handleClearAllLinks(linkIds?: string[]) {
+    const confirmed = window.confirm(
+      "Yakin ingin menghapus SEMUA tautan di aplikasi? Dokumen/folder sumber tidak akan dihapus."
+    );
+    if (!confirmed) return;
+
+    try {
+      const bulkRes = await fetch("/api/assessments/link?all=true", {
+        method: "DELETE",
+      });
+
+      if (!bulkRes.ok && Array.isArray(linkIds) && linkIds.length > 0) {
+        for (const id of linkIds) {
+          if (!id) continue;
+          const itemRes = await fetch(`/api/assessments/link/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+          });
+          if (!itemRes.ok) {
+            const errData = await itemRes.json().catch(() => ({}));
+            throw new Error(
+              (errData as { error?: string; message?: string }).error ||
+                (errData as { error?: string; message?: string }).message ||
+                `Gagal menghapus tautan ${id}`
+            );
+          }
+        }
+      } else if (!bulkRes.ok) {
+        const errData = await bulkRes.json().catch(() => ({}));
+        throw new Error(
+          (errData as { error?: string; message?: string }).error ||
+            (errData as { error?: string; message?: string }).message ||
+            "Gagal menghapus semua tautan."
+        );
+      }
+
+      window.location.reload();
+    } catch (err) {
+      window.alert(
+        err instanceof Error ? err.message : "Terjadi kesalahan saat menghapus semua tautan."
+      );
+    }
+  }
+async function handleLinkAssessments(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedDocForLink || selectedAssessmentIds.length === 0) {
       pushNotice(
