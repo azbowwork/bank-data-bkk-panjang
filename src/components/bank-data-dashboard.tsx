@@ -2680,6 +2680,26 @@ export function BankDataDashboard({
     "verifikator",
   ].some((r) => __unlinkRoleText.includes(r));
 
+  const __currentUserObj = (
+    typeof currentUser !== "undefined" && currentUser && typeof currentUser === "object"
+      ? currentUser
+      : {}
+  ) as Record<string, unknown>;
+
+  const __unlinkRoleText = String(
+    __currentUserObj.activeRole ??
+      __currentUserObj.role ??
+      __currentUserObj.roleName ??
+      __currentUserObj.userRole ??
+      ""
+  ).toLowerCase();
+
+  const isPrivilegedUnlinker = [
+    "admin",
+    "katim",
+    "verifikator",
+  ].some((r) => __unlinkRoleText.includes(r));
+
   function canUnlinkAssessmentItem(linkItem?: {
     createdById?: string | null;
     createdByEmail?: string | null;
@@ -2695,12 +2715,12 @@ export function BankDataDashboard({
 
     const actorSet = new Set(
       [
-        typeof currentUserId !== "undefined" ? currentUserId : null,
-        typeof currentUserEmail !== "undefined" ? currentUserEmail : null,
-        typeof currentUserName !== "undefined" ? currentUserName : null,
-        typeof session !== "undefined" ? session?.user?.id : null,
-        typeof session !== "undefined" ? session?.user?.email : null,
-        typeof session !== "undefined" ? session?.user?.name : null,
+        __currentUserObj.id,
+        __currentUserObj.userId,
+        __currentUserObj.email,
+        __currentUserObj.name,
+        __currentUserObj.fullName,
+        __currentUserObj.username,
       ]
         .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
         .map((v) => v.trim().toLowerCase())
@@ -2769,11 +2789,7 @@ export function BankDataDashboard({
         );
       }
 
-      if (typeof loadDashboardData === "function") {
-        await loadDashboardData();
-      } else {
-        window.location.reload();
-      }
+      window.location.reload();
     } catch (err) {
       window.alert(
         err instanceof Error ? err.message : "Terjadi kesalahan saat melepas tautan."
