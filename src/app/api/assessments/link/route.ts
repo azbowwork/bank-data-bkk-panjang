@@ -386,3 +386,57 @@ export async function POST(req: NextRequest) {
     { status: 201 }
   );
 }
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const url = new URL(req.url);
+    const id = url.searchParams.get("id")?.trim() || "";
+    const all = url.searchParams.get("all") === "true";
+
+    if (!all && !id) {
+      return NextResponse.json(
+        { error: "Parameter id atau all=true wajib disertakan." },
+        { status: 400 }
+      );
+    }
+
+    const delegate = (db as unknown as Record<string, {
+      deleteMany?: (args?: unknown) => Promise<{ count: number }>;
+      delete?: (args: unknown) => Promise<unknown>;
+    }>).assessmentLink;
+
+    if (!delegate) {
+      return NextResponse.json(
+        { error: "Model database tautan (assessmentLink) tidak ditemukan pada route ini." },
+        { status: 500 }
+      );
+    }
+
+    if (all) {
+      const res = delegate.deleteMany ? await delegate.deleteMany({}) : { count: 0 };
+      return NextResponse.json({
+        ok: true,
+        deletedAll: true,
+        deletedCount: res.count ?? 0,
+      });
+    }
+
+    if (delegate.delete) {
+      await delegate.delete({ where: { id } });
+    } else if (delegate.deleteMany) {
+      await delegate.deleteMany({ where: { id } });
+    }
+
+    return NextResponse.json({
+      ok: true,
+      deletedId: id,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error: err instanceof Error ? err.message : "Gagal menghapus tautan.",
+      },
+      { status: 500 }
+    );
+  }
+}
