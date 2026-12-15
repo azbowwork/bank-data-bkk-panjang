@@ -3822,27 +3822,36 @@ export function BankDataDashboard({
       return [];
     }
 
+    const targetSubtreeIds = new Set(
+      collectDescendantFolderIds(selectedPenilaianNodeId)
+    );
     const seen = new Set<string>();
     const list: ResolvedDocumentItem[] = [];
 
     for (const fl of folderLinksState) {
-      if (fl.targetFolderId !== selectedPenilaianNodeId) continue;
+      if (!targetSubtreeIds.has(fl.targetFolderId)) continue;
       const doc = docById.get(fl.documentId);
       if (doc && doc.isArchived !== 1 && !seen.has(doc.id)) {
         seen.add(doc.id);
-        list.push(doc);
+        list.push({
+          ...doc,
+          effectiveStatus: doc.isShortcut ? "verified" : doc.effectiveStatus,
+        });
       }
     }
 
     for (const doc of sortedDocuments) {
       if (
-        doc.folderId === selectedPenilaianNodeId &&
+        targetSubtreeIds.has(doc.folderId) &&
         penilaianBranchIds.has(doc.folderId) &&
         doc.isArchived !== 1 &&
         !seen.has(doc.id)
       ) {
         seen.add(doc.id);
-        list.push(doc);
+        list.push({
+          ...doc,
+          effectiveStatus: doc.isShortcut ? "verified" : doc.effectiveStatus,
+        });
       }
     }
 
@@ -3850,6 +3859,7 @@ export function BankDataDashboard({
   }, [
     selectedPenilaianNodeId,
     penilaianBranchIds,
+    collectDescendantFolderIds,
     folderLinksState,
     docById,
     sortedDocuments,

@@ -302,6 +302,24 @@ export async function POST(req: NextRequest) {
 
       for (const file of batch.files) {
         fileIdSet.add(file.id);
+
+        // File bertipe shortcut di Drive adalah tautan (bukan dokumen unggahan baru yang memerlukan verifikasi)
+        if (file.mimeType === "application/vnd.google-apps.shortcut") {
+          const existingShortcutKey = `${batch.localFolderId}::${file.id}`;
+          const existingShortcutDoc = docByFolderAndDriveId.get(existingShortcutKey);
+          if (existingShortcutDoc && existingShortcutDoc.isArchived !== 1) {
+            await db
+              .update(documents)
+              .set({
+                isArchived: 1,
+                archivedAt: nowIso,
+                archivedBy: `gdrive-sync-shortcut:${actorEmail}`,
+                updatedAt: nowIso,
+              })
+              .where(eq(documents.id, existingShortcutDoc.id));
+          }
+          continue;
+        }
         const key = `${batch.localFolderId}::${file.id}`;
         const existingDoc = docByFolderAndDriveId.get(key);
         const cleanTitle = file.name.replace(/\.[^/.]+$/, "") || file.name;
@@ -405,11 +423,12 @@ export async function POST(req: NextRequest) {
 
     const allFolderLinks = await db.select().from(folderLinks);
     const staleShortcutLinkIds = allFolderLinks
-      .filter(
-        (row) =>
-          Boolean(row.googleDriveShortcutId) &&
-          !activeDriveFileIds.has(row.googleDriveShortcutId as string)
-      )
+      .filter((row) => {
+        if (!row.googleDriveShortcutId) return false;
+        const scannedFilesInTarget = activeFileIdsByFolder.get(row.targetFolderId);
+        if (!scannedFilesInTarget) return false;
+        return !scannedFilesInTarget.has(row.googleDriveShortcutId);
+      })
       .map((row) => row.id);
 
     const folderLinkConditions = [];
