@@ -850,6 +850,8 @@ export function BankDataDashboard({
   const [documents, setDocuments] = useState<DocumentItem[]>(initialDocuments);
   const [folderLinksState, setFolderLinksState] =
     useState<FolderLinkItem[]>(initialFolderLinks);
+  const [openLinkLocationsDocId, setOpenLinkLocationsDocId] = useState<string | null>(null);
+  const [unlinkingKey, setUnlinkingKey] = useState<string | null>(null);
   const [linkedFolderShortcuts, setLinkedFolderShortcuts] = useState<
     Array<{
       id: string;
@@ -2339,6 +2341,57 @@ export function BankDataDashboard({
       }
     } finally {
       setBusyAction(false);
+    }
+  }
+
+  async function handleUnlinkTarget(params: {
+    key: string;
+    linkId?: string;
+    documentId?: string;
+    targetFolderId: string;
+    shortcutId?: string;
+    label: string;
+  }) {
+    setUnlinkingKey(params.key);
+    try {
+      const res = await fetch("/api/folders/link", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          linkId: params.linkId,
+          documentId: params.documentId,
+          targetFolderId: params.targetFolderId,
+          shortcutId: params.shortcutId,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        pushNotice("error", "Gagal Melepas Tautan", data.error || "Tidak dapat melepas tautan.", "link");
+        return;
+      }
+      if (params.documentId) {
+        setFolderLinksState((prev) =>
+          prev.filter(
+            (fl) =>
+              !(fl.documentId === params.documentId && fl.targetFolderId === params.targetFolderId) &&
+              (!params.linkId || fl.id !== params.linkId)
+          )
+        );
+      }
+      if (typeof setLinkedFolderShortcuts === "function") {
+        setLinkedFolderShortcuts((prev) =>
+          prev.filter(
+            (sc) =>
+              !(sc.targetFolderId === params.targetFolderId && (!params.shortcutId || sc.id === params.shortcutId))
+          )
+        );
+      }
+      pushNotice("success", "Tautan Dilepaskan", `Tautan "${params.label}" berhasil dilepaskan.`, "link");
+      await refreshAuditLogs();
+    } catch {
+      pushNotice("error", "Gagal Melepas Tautan", "Terjadi kesalahan jaringan saat melepas tautan.", "link");
+    } finally {
+      setUnlinkingKey(null);
     }
   }
 
@@ -6163,6 +6216,28 @@ export function BankDataDashboard({
                                       Folder
                                     </a>
                                   ) : null}
+                                    <button
+                                      type="button"
+                                      disabled={unlinkingKey === `penilaian-${d.id}`}
+                                      onClick={() => {
+                                        const isFolderShortcut = d.id.startsWith("folder-shortcut-");
+                                        const matchedLink = folderLinksState.find(
+                                          (fl) => fl.documentId === d.id && fl.targetFolderId === (selectedPenilaianNodeId || d.folderId)
+                                        );
+                                        void handleUnlinkTarget({
+                                          key: `penilaian-${d.id}`,
+                                          linkId: matchedLink?.id,
+                                          documentId: isFolderShortcut ? undefined : d.id,
+                                          targetFolderId: matchedLink?.targetFolderId || selectedPenilaianNodeId || d.folderId,
+                                          shortcutId: isFolderShortcut ? d.googleDriveFileId || undefined : matchedLink?.googleDriveShortcutId || undefined,
+                                          label: d.title,
+                                        });
+                                      }}
+                                      className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                                      title="Lepaskan tautan dari folder penilaian"
+                                    >
+                                      {unlinkingKey === `penilaian-${d.id}` ? "Melepas..." : "Lepas"}
+                                    </button>
                                 </div>
                               </li>
                             ))}

@@ -206,7 +206,7 @@ export async function POST(req: NextRequest) {
       if (existingShortcut?.id) {
         await recordAuditLog({
           actorId: session.user.id || null,
-          actorEmail: session.user.email,
+          actorEmail: session.user.email ?? "",
           action: "LINK_FOLDER_SHORTCUT_REUSED",
           entityType: "folder",
           entityId: sourceFolder.id,
@@ -244,7 +244,7 @@ export async function POST(req: NextRequest) {
 
       await recordAuditLog({
         actorId: session.user.id || null,
-        actorEmail: session.user.email,
+        actorEmail: session.user.email ?? "",
         action: "LINK_FOLDER_SHORTCUT",
         entityType: "folder",
         entityId: sourceFolder.id,
@@ -361,7 +361,7 @@ export async function POST(req: NextRequest) {
 
     await recordAuditLog({
       actorId: session.user.id || null,
-      actorEmail: session.user.email,
+      actorEmail: session.user.email ?? "",
       action: "LINK_FOLDER_DOCUMENTS",
       entityType: "folder",
       entityId: targetFolder.id,
@@ -384,6 +384,96 @@ export async function POST(req: NextRequest) {
             ? error.message
             : "Gagal memproses penautan folder.",
       },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const session = await auth();
+    if (!session?.user?.email) { return NextResponse.json({ error: "Unauthorized" }, { status: 401 }); }
+
+    const body = await req.json().catch(() => ({}));
+    const linkId = typeof body?.linkId === "string" ? body.linkId.trim() : "";
+    const documentId =
+      typeof body?.documentId === "string" ? body.documentId.trim() : "";
+    const targetFolderId =
+      typeof body?.targetFolderId === "string" ? body.targetFolderId.trim() : "";
+    const shortcutId =
+      typeof body?.shortcutId === "string" ? body.shortcutId.trim() : "";
+
+    if (!linkId && !(documentId && targetFolderId) && !shortcutId) {
+      return NextResponse.json(
+        { error: "Parameter linkId, (documentId + targetFolderId), atau shortcutId wajib diisi." },
+        { status: 400 }
+      );
+    }
+
+    const existingRows = linkId
+      ? await db.select().from(folderLinks).where(eq(folderLinks.id, linkId))
+      : documentId && targetFolderId
+        ? await db
+            .select()
+            .from(folderLinks)
+            .where(
+              and(
+                eq(folderLinks.documentId, documentId),
+                eq(folderLinks.targetFolderId, targetFolderId)
+              )
+            )
+        : [];
+
+    const drive = getDriveClient();
+    const driveIdsToDelete = new Set<string>();
+    for (const row of existingRows) {
+      if (row.googleDriveShortcutId) driveIdsToDelete.add(row.googleDriveShortcutId);
+    }
+    if (shortcutId) driveIdsToDelete.add(shortcutId);
+
+    if (drive) {
+      for (const fileId of driveIdsToDelete) {
+        try {
+          await drive.files.delete({
+            fileId,
+            supportsAllDrives: true,
+          });
+        } catch {
+          // Abaikan jika shortcut sudah terhapus di Drive
+        }
+      }
+    }
+
+    if (linkId) {
+      await db.delete(folderLinks).where(eq(folderLinks.id, linkId));
+    } else if (documentId && targetFolderId) {
+      await db
+        .delete(folderLinks)
+        .where(
+          and(
+            eq(folderLinks.documentId, documentId),
+            eq(folderLinks.targetFolderId, targetFolderId)
+          )
+        );
+    }
+
+    await recordAuditLog({
+      actorId: session.user.id || null,
+      actorEmail: session.user.email ?? "",
+      action: "UNLINK_FOLDER_TARGET",
+      entityType: existingRows[0] ? "document" : "folder",
+      entityId: existingRows[0]?.documentId || documentId || shortcutId || linkId,
+      details: `Melepas tautan (linkId=${linkId || "-"}, targetFolderId=${targetFolderId || "-"}, driveDeleted=${[...driveIdsToDelete].join(",") || "-"}).`,
+    });
+
+    return NextResponse.json({
+      message: "Tautan berhasil dilepaskan.",
+      deletedDriveShortcutIds: [...driveIdsToDelete],
+    });
+  } catch (err) {
+    console.error("DELETE /api/folders/link error:", err);
+    return NextResponse.json(
+      { error: "Gagal melepas tautan." },
       { status: 500 }
     );
   }
