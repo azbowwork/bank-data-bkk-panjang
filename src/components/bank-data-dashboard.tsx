@@ -5388,18 +5388,29 @@ export function BankDataDashboard({
                                     </span>
                                   ) : null}
                                 </div>
-                                {doc.title &&
-                                doc.fileName &&
-                                doc.title !== doc.fileName ? (
-                                  <p className="text-[11px] text-slate-500">
-                                    {doc.title}
-                                  </p>
-                                ) : null}
+                                {(() => {
+                                  const cleanFile = String(doc.fileName || "").replace(/\.[^.]+$/, "").trim().toLowerCase();
+                                  const cleanTitle = String(doc.title || "").trim().toLowerCase();
+                                  const isDuplicateStem = Boolean(cleanFile && cleanTitle && cleanFile === cleanTitle);
+                                  if (!doc.title || doc.title === doc.fileName || isDuplicateStem) {
+                                    return null;
+                                  }
+                                  return (
+                                    <p className="text-[11px] text-slate-500">
+                                      {doc.title}
+                                    </p>
+                                  );
+                                })()}
                                 <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                                   {linkedTargets.length > 0 ? (
-                                    <span className="rounded bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
+                                    <button
+                                      type="button"
+                                      onClick={() => openLinkFolderModal(doc)}
+                                      title="Lihat lokasi tautan & kelola lepas tautan"
+                                      className="rounded bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800 hover:bg-teal-100 cursor-pointer whitespace-nowrap shrink-0"
+                                    >
                                       Tertaut ({linkedTargets.length})
-                                    </span>
+                                    </button>
                                   ) : (
                                     <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
                                       Belum tertaut
@@ -5477,7 +5488,7 @@ export function BankDataDashboard({
                                 </span>
                               </td>
                               <td className="py-2 px-2.5 align-top">
-                                <div className="flex flex-wrap items-center gap-1">
+                                <div className="flex items-center gap-1 whitespace-nowrap shrink-0">
                                   {getDriveDocPreviewHref(doc) ? (
                                     <a
                                       href={getDriveDocPreviewHref(doc) ?? "#"}
