@@ -188,6 +188,47 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const escapedTargetDriveId = targetFolder.googleDriveFolderId.replace(/'/g, "\\'");
+      const escapedSourceDriveId = sourceFolder.googleDriveFolderId.replace(/'/g, "\\'");
+      const existingShortcutRes = await drive.files.list({
+        q: `'${escapedTargetDriveId}' in parents and mimeType = 'application/vnd.google-apps.shortcut' and trashed = false`,
+        fields: "files(id, name, shortcutDetails)",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        pageSize: 100,
+      });
+
+      const existingShortcut = (existingShortcutRes.data.files ?? []).find((f) => {
+        const targetId = f.shortcutDetails?.targetId;
+        return targetId === sourceFolder.googleDriveFolderId || f.name === sourceFolder.name;
+      });
+
+      if (existingShortcut?.id) {
+        await recordAuditLog({
+          actorId: session.user.id || null,
+          actorEmail: session.user.email,
+          action: "LINK_FOLDER_SHORTCUT_REUSED",
+          entityType: "folder",
+          entityId: sourceFolder.id,
+          details: `Menggunakan shortcut folder yang sudah ada "${existingShortcut.name ?? sourceFolder.name}" (${existingShortcut.id}) di "${targetFolder.name}".`,
+        });
+
+        return NextResponse.json(
+          {
+            message: `Shortcut folder "${sourceFolder.name}" sudah ada di "${targetFolder.name}".`,
+            deduplicated: true,
+            shortcut: {
+              id: existingShortcut.id,
+              name: existingShortcut.name ?? sourceFolder.name,
+              sourceFolderId: sourceFolder.id,
+              targetFolderId: targetFolder.id,
+            },
+          },
+          { status: 200 }
+        );
+      }
+
+      void escapedSourceDriveId;
       const createdShortcut = await drive.files.create({
         fields: "id, name, mimeType",
         supportsAllDrives: true,
