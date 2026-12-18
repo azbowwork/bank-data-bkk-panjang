@@ -6119,6 +6119,43 @@ export function BankDataDashboard({
                   </button>
                 </div>
 
+                {/* Unverified Linked Evidence Banner (non-blocking) */}
+                {(() => {
+                  const unverifiedLinkedCount = (
+                    Array.isArray(folderLinksState) ? folderLinksState : []
+                  ).filter((lnk: { documentId?: string; docId?: string }) => {
+                    const docId = lnk.documentId || lnk.docId;
+                    if (!docId) return false;
+                    const doc = docById.get(docId);
+                    if (!doc) return false;
+                    return (
+                      String(doc.verificationStatus || "").toUpperCase() !==
+                      "VERIFIED"
+                    );
+                  }).length;
+
+                  if (unverifiedLinkedCount === 0) return null;
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                      <p className="font-medium">
+                        Peringatan: terdapat{" "}
+                        <span className="font-bold">
+                          {unverifiedLinkedCount} tautan bukti
+                        </span>{" "}
+                        yang belum berstatus{" "}
+                        <span className="font-semibold">VERIFIED</span>.
+                        Penilaian tetap dapat dilanjutkan.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("documents")}
+                        className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Buka Antrean Verifikasi
+                      </button>
+                    </div>
+                  );
+                })()}
                 <form onSubmit={handleLinkFolderAction} className="space-y-4">
                   <div className="flex flex-wrap gap-2">
                     <button
