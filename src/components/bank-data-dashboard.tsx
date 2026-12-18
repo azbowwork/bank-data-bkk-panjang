@@ -4214,6 +4214,87 @@ export function BankDataDashboard({
               </button>
             </div>
 
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold text-slate-800">
+                  Lokasi Tautan Aktif
+                </p>
+                <span className="text-[10px] text-slate-500">
+                  Melepas tautan tidak menghapus dokumen master
+                </span>
+              </div>
+              {(() => {
+                const activeLinks = (Array.isArray(folderLinksState) ? folderLinksState : []).filter(
+                  (lnk: { documentId?: string; docId?: string }) =>
+                    (lnk.documentId || lnk.docId) === linkingDoc.id
+                );
+                if (activeLinks.length === 0) {
+                  return (
+                    <p className="text-[11px] text-slate-500">
+                      Belum ada tautan shortcut aktif untuk dokumen ini.
+                    </p>
+                  );
+                }
+                return (
+                  <ol className="space-y-1.5 text-xs">
+                    {activeLinks.map(
+                      (
+                        lnk: {
+                          id?: string;
+                          linkId?: string;
+                          shortcutId?: string;
+                          targetFolderId?: string;
+                          folderId?: string;
+                          targetPath?: string;
+                          folderName?: string;
+                        },
+                        idx: number
+                      ) => {
+                        const targetFolderId = lnk.targetFolderId || lnk.folderId || "";
+                        const label =
+                          lnk.targetPath ||
+                          hierarchicalFoldersMemoPath.get(targetFolderId) ||
+                          lnk.folderName ||
+                          folderById.get(targetFolderId)?.name ||
+                          "Folder Penilaian";
+                        const rowKey = `modal-unlink-${linkingDoc.id}-${lnk.id || lnk.linkId || targetFolderId}-${idx}`;
+                        const isBusy = unlinkingKey === rowKey || busyAction;
+                        return (
+                          <li
+                            key={rowKey}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                          >
+                            <span className="min-w-0 truncate text-[11px] text-slate-700">
+                              <strong className="font-semibold text-slate-900 mr-1">
+                                {idx + 1}.
+                              </strong>
+                              {label}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isBusy || !targetFolderId}
+                              onClick={() =>
+                                handleUnlinkTarget({
+                                  key: rowKey,
+                                  linkId: lnk.linkId || lnk.id,
+                                  documentId: linkingDoc.id,
+                                  targetFolderId,
+                                  shortcutId: lnk.shortcutId,
+                                  label,
+                                })
+                              }
+                              className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              {unlinkingKey === rowKey ? "Melepas..." : "Lepas"}
+                            </button>
+                          </li>
+                        );
+                      }
+                    )}
+                  </ol>
+                );
+              })()}
+            </div>
             <form onSubmit={handleLinkToPenilaianFolder} className="space-y-4">
               <CascadingFolderSelect
                 folders={penilaianTargetFolders}
