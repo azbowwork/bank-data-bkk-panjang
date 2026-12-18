@@ -969,6 +969,7 @@ export function BankDataDashboard({
       ? "assessments"
       : "documents"
   );
+  const [showAllDocumentsInQueue, setShowAllDocumentsInQueue] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [logoMissing, setLogoMissing] = useState(false);
 
@@ -5130,6 +5131,13 @@ export function BankDataDashboard({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllDocumentsInQueue((prev) => !prev)}
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {showAllDocumentsInQueue ? "Antrean Verifikasi" : "Tampilkan Semua"}
+                    </button>
                     {selectedDocIds.length > 0 ? (
                       <>
                         <span className="rounded-full bg-teal-100 px-2.5 py-1 text-[11px] font-bold text-teal-900">
@@ -5246,7 +5254,7 @@ export function BankDataDashboard({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {sortedDocuments.map((doc) => {
+                        {sortedDocuments.filter((doc) => showAllDocumentsInQueue || doc.deleteRequested || String(doc.verificationStatus || "").toUpperCase() !== "VERIFIED").map((doc) => {
                           const stCode = normalizeStatusCode(
                             doc.effectiveStatus
                           );
@@ -5306,11 +5314,22 @@ export function BankDataDashboard({
                                     {doc.title}
                                   </p>
                                 ) : null}
-                                {linkedTargets.length > 0 ? (
-                                  <p className="text-[10px] text-teal-800 mt-0.5">
-                                    Tertaut: {linkedTargets.join(", ")}
-                                  </p>
-                                ) : null}
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                  {linkedTargets.length > 0 ? (
+                                    <span className="rounded bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
+                                      Tertaut ({linkedTargets.length})
+                                    </span>
+                                  ) : (
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                                      Belum tertaut
+                                    </span>
+                                  )}
+                                  {linkedTargets.length > 0 && !isVerified ? (
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                      Tertaut • Belum Diverifikasi
+                                    </span>
+                                  ) : null}
+                                </div>
                                 {doc.effectiveNotes ? (
                                   <p
                                     className={`text-[10px] mt-0.5 ${
@@ -5409,15 +5428,6 @@ export function BankDataDashboard({
                                       Verifikasi
                                     </button>
                                   ) : null}
-                                  {canLinkAssessment ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => openLinkFolderModal(doc)}
-                                      className="rounded bg-teal-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 cursor-pointer"
-                                    >
-                                      Tautkan
-                                    </button>
-                                  ) : null}
                                   {doc.deleteRequested ? (
                                     <button
                                       type="button"
@@ -5434,7 +5444,7 @@ export function BankDataDashboard({
                                       type="button"
                                       disabled={busyAction}
                                       onClick={() => handleDeleteDocument(doc)}
-                                      className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                                      className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 cursor-pointer whitespace-nowrap shrink-0"
                                     >
                                       Hapus
                                     </button>
