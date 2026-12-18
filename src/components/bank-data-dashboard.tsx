@@ -5737,17 +5737,44 @@ export function BankDataDashboard({
                                   </a>
                                 ) : null}
                                 {canLinkAssessment ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedExplorerLinkDocId(
-                                        isLinkExpanded ? null : doc.id
-                                      )
-                                    }
-                                    className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
-                                  >
-                                    {isLinkExpanded ? "Tutup Tautan" : "Tautkan"}
-                                  </button>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {(() => {
+                                      const explorerLinkCount = (Array.isArray(folderLinksState) ? folderLinksState : []).filter(
+                                        (lnk: { documentId?: string; docId?: string }) => (lnk.documentId || lnk.docId) === doc.id
+                                      ).length;
+                                      if (explorerLinkCount === 0) return null;
+                                      return (
+                                        <button
+                                          type="button"
+                                          onClick={() => openLinkFolderModal(doc)}
+                                          title="Lihat lokasi tautan & kelola lepas tautan"
+                                          className="rounded-lg border border-teal-200 bg-white px-2 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-50 cursor-pointer whitespace-nowrap shrink-0"
+                                        >
+                                          Tertaut ({explorerLinkCount})
+                                        </button>
+                                      );
+                                    })()}
+                                    <label className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 cursor-pointer select-none whitespace-nowrap shrink-0">
+                                      <input
+                                        type="checkbox"
+                                        checked={selectedDocIds.includes(doc.id)}
+                                        onChange={() =>
+                                          setSelectedDocIds((prev) =>
+                                            prev.includes(doc.id) ? prev.filter((id) => id !== doc.id) : [...prev, doc.id]
+                                          )
+                                        }
+                                        className="h-3.5 w-3.5 rounded border-slate-300 text-teal-700"
+                                      />
+                                      Pilih
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedExplorerLinkDocId(isLinkExpanded ? null : doc.id)}
+                                      className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer whitespace-nowrap shrink-0"
+                                    >
+                                      {isLinkExpanded ? "Tutup Tautan" : "Tautkan"}
+                                    </button>
+                                  </div>
                                 ) : null}
                               </div>
                             </div>
@@ -6552,12 +6579,42 @@ export function BankDataDashboard({
                                   • Skor Maks: {item.maxScore}
                                 </p>
                                 {attachedDocs.length > 0 ? (
-                                  <p className="text-[11px] text-teal-800 mt-0.5">
-                                    Bukti tertaut:{" "}
-                                    {attachedDocs
-                                      .map((ad) => ad.fileName || ad.title)
-                                      .join(", ")}
-                                  </p>
+                                  <div className="mt-0.5 space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="text-[11px] text-teal-800">
+                                        Bukti tertaut:{" "}
+                                        {attachedDocs
+                                          .map((ad) => ad.fileName || ad.title)
+                                          .join(", ")}
+                                      </p>
+                                      {attachedDocs.some(
+                                        (ad: { verificationStatus?: string }) =>
+                                          String(
+                                            ad.verificationStatus || ""
+                                          ).toUpperCase() !== "VERIFIED"
+                                      ) ? (
+                                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                          Ada bukti belum diverifikasi
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <p className="text-[10px] text-slate-500">
+                                      Asal:{" "}
+                                      {attachedDocs
+                                        .map((ad) => {
+                                          const originPath =
+                                            getActualMasterDataFolderPath(
+                                              ad,
+                                              folderPathById,
+                                              folderById,
+                                              rawDocById,
+                                              documents
+                                            );
+                                          return originPath || ad.folderId || "Master Data";
+                                        })
+                                        .join(" • ")}
+                                    </p>
+                                  </div>
                                 ) : null}
                               </div>
                             </label>
