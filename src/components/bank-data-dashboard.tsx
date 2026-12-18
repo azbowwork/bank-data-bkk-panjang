@@ -850,6 +850,15 @@ export function BankDataDashboard({
   const [documents, setDocuments] = useState<DocumentItem[]>(initialDocuments);
   const [folderLinksState, setFolderLinksState] =
     useState<FolderLinkItem[]>(initialFolderLinks);
+  const [linkedFolderShortcuts, setLinkedFolderShortcuts] = useState<
+    Array<{
+      id: string;
+      sourceFolderId: string;
+      targetFolderId: string;
+      name: string;
+      linkedAt: string;
+    }>
+  >([]);
   const [assessments, setAssessments] =
     useState<AssessmentItem[]>(initialAssessments);
   const [links, setLinks] = useState<AssessmentLinkItem[]>(initialLinks);
@@ -1968,6 +1977,19 @@ export function BankDataDashboard({
           return;
         }
 
+        setLinkedFolderShortcuts((prev) => {
+          const nextItem = {
+            id: data.shortcut?.id || `${folderLinkSourceId}::${folderLinkTargetId}`,
+            sourceFolderId: folderLinkSourceId,
+            targetFolderId: folderLinkTargetId,
+            name: data.shortcut?.name || folderById.get(folderLinkSourceId)?.name || folderLinkSourceId,
+            linkedAt: new Date().toISOString(),
+          };
+          const filtered = prev.filter(
+            (item) => !(item.sourceFolderId === nextItem.sourceFolderId && item.targetFolderId === nextItem.targetFolderId)
+          );
+          return [...filtered, nextItem];
+        });
         setFolderLinkSourceId("");
         setFolderLinkTargetId("");
         await refreshFolderLinksList();
@@ -3853,6 +3875,44 @@ export function BankDataDashboard({
           effectiveStatus: doc.isShortcut ? "verified" : doc.effectiveStatus,
         });
       }
+    }
+
+    for (const sc of linkedFolderShortcuts) {
+      if (!targetSubtreeIds.has(sc.targetFolderId)) continue;
+      const virtualId = `folder-shortcut-${sc.id}`;
+      if (seen.has(virtualId)) continue;
+      seen.add(virtualId);
+      const srcFolder = folderById.get(sc.sourceFolderId);
+      list.push({
+        id: virtualId,
+        title: sc.name || srcFolder?.name || "Folder Tertaut",
+        fileName: `[Folder] ${sc.name || srcFolder?.name || sc.sourceFolderId}`,
+        mimeType: "application/vnd.google-apps.shortcut",
+        fileSizeBytes: 0,
+        googleDriveFileId: sc.id,
+        googleDriveViewLink: srcFolder?.googleDriveFolderId ? `https://drive.google.com/drive/folders/${srcFolder.googleDriveFolderId}` : null,
+        folderId: sc.targetFolderId,
+        uploadedBy: currentUser.email,
+        createdByLabel: "Tautan Folder",
+        verificationStatus: "verified",
+        verificationNotes: null,
+        verifiedBy: null,
+        verifiedAt: null,
+        deleteRequested: false,
+        deleteRequestedBy: null,
+        deleteRequestedAt: null,
+        isArchived: 0,
+        archivedAt: null,
+        archivedBy: null,
+        createdAt: sc.linkedAt,
+        updatedAt: sc.linkedAt,
+        isShortcut: true,
+        targetDocumentId: null,
+        effectiveStatus: "verified",
+        effectiveSizeBytes: 0,
+        effectiveNotes: null,
+        isDuplicateCopy: false,
+      } as ResolvedDocumentItem);
     }
 
     return list;
