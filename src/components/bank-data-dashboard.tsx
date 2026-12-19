@@ -926,22 +926,6 @@ export function BankDataDashboard({
   const [shares, setShares] = useState<ExternalShareItem[]>(initialShares);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(initialAuditLogs);
 
-  useEffect(() => {
-    setFolders(initialFolders);
-  }, [initialFolders]);
-
-  useEffect(() => {
-    setDocuments(initialDocuments);
-  }, [initialDocuments]);
-
-  useEffect(() => {
-    setFolderLinksState(initialFolderLinks);
-  }, [initialFolderLinks]);
-
-  useEffect(() => {
-    setUsers(initialUsers);
-  }, [initialUsers]);
-
   const matchedSelfWhitelist = useMemo(
     () =>
       users.find(
@@ -1188,10 +1172,17 @@ export function BankDataDashboard({
   );
 
   useEffect(() => {
-    setSelectedTimkerId("");
-    setExplorerFolderId("");
-    setExpandedFolderIds(new Set());
-    setExpandedExplorerLinkDocId(null);
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      setSelectedTimkerId("");
+      setExplorerFolderId("");
+      setExpandedFolderIds(new Set());
+      setExpandedExplorerLinkDocId(null);
+    });
+    return () => {
+      active = false;
+    };
   }, [currentUserTimker, matchedSelfWhitelist?.timker, currentUser.timker]);
 
   const [activePenilaianSubfolder, setActivePenilaianSubfolder] = useState<
@@ -1585,7 +1576,15 @@ export function BankDataDashboard({
   }, [eligibleVerifierUsers, detectedTimkerKey]);
 
   useEffect(() => {
-    setSelectedVerifierEmails(autoMatchedVerifiers.map((u) => u.email));
+    let active = true;
+    const nextEmails = autoMatchedVerifiers.map((u) => u.email);
+    queueMicrotask(() => {
+      if (!active) return;
+      setSelectedVerifierEmails(nextEmails);
+    });
+    return () => {
+      active = false;
+    };
   }, [autoMatchedVerifiers]);
 
   const visibleDocuments = useMemo<ResolvedDocumentItem[]>(() => {
@@ -1934,11 +1933,18 @@ export function BankDataDashboard({
 
   useEffect(() => {
     if (
-      uploadFolderId &&
-      !uploadableFolders.some((f) => f.id === uploadFolderId)
+      !uploadFolderId ||
+      uploadableFolders.some((f) => f.id === uploadFolderId)
     ) {
-      setUploadFolderId("");
+      return;
     }
+    let active = true;
+    queueMicrotask(() => {
+      if (active) setUploadFolderId("");
+    });
+    return () => {
+      active = false;
+    };
   }, [uploadableFolders, uploadFolderId]);
 
   const replaceableDocs = useMemo(
