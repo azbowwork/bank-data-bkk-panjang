@@ -1208,12 +1208,7 @@ export function BankDataDashboard({
     roleLower.includes("penilai") ||
     currentUserCrossTeam;
 
-  const canViewLockedFolders =
-    isAdmin ||
-    isKatim ||
-    isAuditor ||
-    isArsiparis ||
-    currentUserCrossTeam;
+  const canViewLockedFolders = isAdmin || isKatim;
   const canViewArchived = isAdmin || isKatim;
   const canPermanentDelete = isAdmin;
   const canManageFolders =
@@ -2483,6 +2478,13 @@ export function BankDataDashboard({
     }
   }
 
+  function canDeleteDocumentItem(doc: Pick<DocumentItem, "uploadedBy">) {
+    if (isAdmin) return true;
+    const actorEmail = (currentUser.email || "").trim().toLowerCase();
+    const actorId = (currentUser.id || "").trim().toLowerCase();
+    const owner = (doc.uploadedBy || "").trim().toLowerCase();
+    return Boolean(owner && (owner === actorEmail || (actorId && owner === actorId)));
+  }
   async function handleDeleteDocument(
     doc: DocumentItem,
     options?: { forceConfirmDelete?: boolean }
@@ -3811,7 +3813,8 @@ export function BankDataDashboard({
 
   async function handleBulkDeleteSelected(docsToDelete: DocumentItem[]) {
     if (docsToDelete.length === 0 || busyAction) return;
-    for (const doc of docsToDelete) {
+    const permittedDocs = docsToDelete.filter((doc) => canDeleteDocumentItem(doc));
+    for (const doc of permittedDocs) {
       await handleDeleteDocument(doc);
     }
     clearSelectedDocs();
@@ -3871,10 +3874,17 @@ export function BankDataDashboard({
     return matched;
   }, [folders]);
 
-  const lockedFolders = useMemo(
-    () => hierarchicalFolders.filter((f) => f.isLocked),
-    [hierarchicalFolders]
-  );
+  const lockedFolders = useMemo(() => {
+    const base = hierarchicalFolders.filter((f) => f.isLocked);
+    if (isAdmin || currentUserCrossTeam) return base;
+    const myTimker = extractTimkerKeyFromText(currentUserTimker);
+    if (!myTimker) return [];
+    return base.filter((f) => {
+      const pathLabel = folderPathById.get(f.id) ?? f.name;
+      const key = extractTimkerKeyFromText(`${pathLabel} ${f.name}`);
+      return key === myTimker;
+    });
+  }, [hierarchicalFolders, isAdmin, currentUserCrossTeam, currentUserTimker, folderPathById]);
 
   const searchedDocuments = useMemo(() => {
     const kw = searchKeyword.trim().toLowerCase();
@@ -5607,7 +5617,7 @@ export function BankDataDashboard({
                                     >
                                       Batal Hapus
                                     </button>
-                                  ) : (
+                                  ) : canDeleteDocumentItem(doc) ? (
                                     <button
                                       type="button"
                                       disabled={busyAction}
@@ -5616,7 +5626,7 @@ export function BankDataDashboard({
                                     >
                                       Hapus
                                     </button>
-                                  )}
+                                  ) : null}
                                 </div>
                               </td>
                             </tr>
