@@ -26,15 +26,33 @@ export async function GET(req: NextRequest) {
       .where(eq(folders.category, categoryParam))
       .orderBy(asc(folders.name));
 
-    return NextResponse.json({ folders: filtered });
+    return NextResponse.json({ folders: filterLocked(filtered) });
   }
 
+  const role = String((session.user as { activeRole?: string; role?: string }).activeRole ?? (session.user as { role?: string }).role ?? "").toLowerCase();
+  const isAdmin = role === "admin" || role === "superadmin";
+  const filterLocked = (rows: typeof allFolders) => {
+    if (isAdmin) return rows;
+    const blocked = new Set<string>();
+    for (const f of allFolders) if (f.isLocked === 1) blocked.add(f.id);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const f of allFolders) {
+        if (!blocked.has(f.id) && f.parentId && blocked.has(f.parentId)) {
+          blocked.add(f.id);
+          changed = true;
+        }
+      }
+    }
+    return rows.filter((f) => !blocked.has(f.id));
+  };
   const allFolders = await db
     .select()
     .from(folders)
     .orderBy(asc(folders.category), asc(folders.name));
 
-  return NextResponse.json({ folders: allFolders });
+  return NextResponse.json({ folders: filterLocked(allFolders) });
 }
 
 // POST /api/folders
