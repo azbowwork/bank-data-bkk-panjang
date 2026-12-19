@@ -4106,26 +4106,26 @@ export function BankDataDashboard({
     visible: boolean;
   }> = [
     { id: "documents", label: "Dokumen & Upload", visible: !isAuditorOnlyActive },
-    { id: "folder_explorer", label: "Isi Folder (Preview)", visible: !isAuditorOnlyActive },
-    { id: "register", label: "Register & Export", visible: !isAuditorOnlyActive },
-    {
-      id: "locked_folders",
-      label: "Folder Terkunci",
-      visible: !isAuditorOnlyActive && canViewLockedFolders,
-    },
-    {
-      id: "archived",
-      label: "Archived",
-      visible: !isAuditorOnlyActive && canViewArchived,
-    },
-    {
-      id: "assessments",
-      label: "Penilaian & Tautan (LKE)",
-      visible: canViewAssessmentMenu,
-    },
-    { id: "shares", label: "Berbagi Terbatas", visible: !isAuditorOnlyActive && canManageShares },
-    { id: "users", label: "Whitelist & Role", visible: !isAuditorOnlyActive && canManageUsers },
-    { id: "audit", label: "Log Aktivitas", visible: !isAuditorOnlyActive && canViewAuditLogs },
+{ id: "folder_explorer", label: "Isi Folder", visible: !isAuditorOnlyActive },
+{
+  id: "assessments",
+  label: "Penilaian & Tautan",
+  visible: canViewAssessmentMenu,
+},
+{ id: "register", label: "Register & Export", visible: !isAuditorOnlyActive },
+{
+  id: "locked_folders",
+  label: "Folder Terkunci",
+  visible: !isAuditorOnlyActive && canViewLockedFolders,
+},
+{ id: "shares", label: "Berbagi Terbatas", visible: !isAuditorOnlyActive && canManageShares },
+{ id: "users", label: "Whitelist & Role", visible: !isAuditorOnlyActive && canManageUsers },
+{ id: "audit", label: "Log Aktivitas", visible: !isAuditorOnlyActive && canViewAuditLogs },
+{
+  id: "archived",
+  label: "Arsip",
+  visible: !isAuditorOnlyActive && canViewArchived,
+},
   ];
 
   function handleSelectTimkerCard(timkerId: string) {
@@ -4480,7 +4480,7 @@ export function BankDataDashboard({
           aria-label="Navigasi Utama"
           className="fixed inset-y-0 left-0 z-40 w-56 border-r border-teal-900/15 bg-gradient-to-b from-teal-900 via-teal-800 to-emerald-900 text-white flex flex-col justify-between shadow-xl overflow-y-auto"
         >
-          <div className="p-3 space-y-3">
+          <div className="p-3 flex-1 flex flex-col justify-between gap-3">
             <div className="flex items-center justify-between gap-1.5 border-b border-white/15 pb-3">
               <div className="flex items-center gap-2 min-w-0">
                 {!logoMissing ? (
@@ -4721,7 +4721,7 @@ export function BankDataDashboard({
                 }}
                 className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 cursor-pointer flex items-center gap-1.5"
               >
-                <span>Notif Penilai</span>
+                <span>Peringatan LKE</span>
                 {unreadEvaluatorAlertCount > 0 ? (
                   <span className="rounded-full bg-indigo-700 px-1.5 py-0.2 text-[10px] font-bold text-white">
                     {unreadEvaluatorAlertCount}
