@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db } from "@/db";
 import { documents, folders } from "@/db/schema";
@@ -45,6 +45,11 @@ export async function POST(req: NextRequest) {
   const rawCreatedByLabel =
     typeof formData.get("createdByLabel") === "string"
       ? String(formData.get("createdByLabel")).trim()
+      : "";
+  const allowDuplicate = formData.get("allowDuplicate") === "1";
+  const replaceTargetDocId =
+    typeof formData.get("replaceTargetDocId") === "string"
+      ? String(formData.get("replaceTargetDocId")).trim()
       : "";
 
   if (!(fileEntry instanceof File)) {
@@ -101,11 +106,50 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-  const arrayBuffer = await fileEntry.arrayBuffer();
+    const arrayBuffer = await fileEntry.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
     const cleanFileName = fileEntry.name.trim() || "dokumen";
     const mimeType = fileEntry.type?.trim() || "application/octet-stream";
+    const fileSha256 = crypto
+      .createHash("sha256")
+      .update(buffer)
+      .digest("hex");
+
+    if (!allowDuplicate && !replaceTargetDocId) {
+      const existingDocs = await db
+        .select({
+          id: documents.id,
+          title: documents.title,
+          fileName: documents.fileName,
+          fileSizeBytes: documents.fileSizeBytes,
+          googleDriveViewLink: documents.googleDriveViewLink,
+          createdAt: documents.createdAt,
+        })
+        .from(documents)
+        .where(
+          and(
+            eq(documents.folderId, targetFolder.id),
+            eq(documents.fileName, cleanFileName),
+            eq(documents.fileSizeBytes, fileEntry.size),
+            eq(documents.isArchived, 0)
+          )
+        )
+        .limit(1);
+
+      const duplicateDoc = existingDocs[0];
+      if (duplicateDoc) {
+        return NextResponse.json(
+          {
+            code: "DUPLICATE_DOCUMENT",
+            error: `Dokumen serupa sudah ada di folder '${targetFolder.name}' (${duplicateDoc.fileName}, ${duplicateDoc.fileSizeBytes} byte).`,
+            duplicateOf: duplicateDoc,
+            sha256: fileSha256,
+          },
+          { status: 409 }
+        );
+      }
+    }
 
     const driveUpload = await uploadFileToDrive({
       fileName: cleanFileName,
@@ -148,12 +192,14 @@ export async function POST(req: NextRequest) {
       action: "UPLOAD_DOCUMENT",
       entityType: "document",
       entityId: newDocId,
-      details: `Mengunggah '${finalTitle}' (${cleanFileName}) ke folder '${targetFolder.name}' (driveFileId=${driveUpload.id}).`,
+      details: `Mengunggah '${finalTitle}' (${cleanFileName}, sha256=${fileSha256.slice(0, 12)}) ke folder '${targetFolder.name}' (driveFileId=${driveUpload.id}).`,
     });
 
-  return NextResponse.json(
+    return NextResponse.json(
       {
-        message: "Dokumen berhasil diunggah ke Google Drive dan tercatat di database.",
+        message:
+          "Dokumen berhasil diunggah ke Google Drive dan tercatat di database.",
+        sha256: fileSha256,
         document: {
           id: newDocId,
           title: finalTitle,
@@ -176,15 +222,17 @@ export async function POST(req: NextRequest) {
       typeof err === "object" &&
       err !== null &&
       "response" in err &&
-      typeof (err as { response?: { data?: { error?: { message?: string } } } }).response?.data
-        ?.error?.message === "string"
-        ? (err as { response: { data: { error: { message: string } } } }).response.data.error
-            .message
+      typeof (err as { response?: { data?: { error?: { message?: string } } } })
+        .response?.data?.error?.message === "string"
+        ? (err as { response: { data: { error: { message: string } } } }).response
+            .data.error.message
         : null;
 
     const detail =
       gaxiosMessage ||
-      (err instanceof Error ? err.message : "Kesalahan internal saat mengunggah dokumen.");
+      (err instanceof Error
+        ? err.message
+        : "Kesalahan internal saat mengunggah dokumen.");
 
     console.error("[POST /api/documents/upload] Error:", detail, err);
 

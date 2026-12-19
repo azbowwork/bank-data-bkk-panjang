@@ -2277,6 +2277,17 @@ export function BankDataDashboard({
             return;
           }
 
+          if (res.status === 409) {
+            const dupData = await res.json().catch(() => ({}));
+            failedItems.push({
+              name: file.name,
+              reason:
+                dupData.error ||
+                "Berkas duplikat terdeteksi di folder tujuan; unggahan dilewati.",
+            });
+            return;
+          }
+
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             failedItems.push({
