@@ -1120,6 +1120,47 @@ export function BankDataDashboard({
     return blocked;
   }, [activeFolders]);
 
+  const handleCopyDocumentLink = useCallback(
+    async (doc: {
+      id: string;
+      folderId?: string | null;
+      fileName?: string | null;
+      title?: string | null;
+      isShortcut?: boolean;
+      targetDocumentId?: string | null;
+    }) => {
+      if (typeof window === "undefined") return;
+      const url = new URL(window.location.origin);
+      const targetDocId =
+        doc.isShortcut && doc.targetDocumentId ? doc.targetDocumentId : doc.id;
+      if (doc.folderId) url.searchParams.set("folderId", doc.folderId);
+      url.searchParams.set("docId", targetDocId);
+      const linkText = url.toString();
+      const label = doc.fileName || doc.title || doc.id;
+
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(linkText);
+          copied = true;
+        }
+      } catch {
+        copied = false;
+      }
+
+      if (!copied) {
+        window.prompt("Salin link dokumen ini:", linkText);
+      }
+
+      pushNotice(
+        copied ? "success" : "info",
+        "Link Dokumen Disalin",
+        `Link dokumen "${label}" siap disalin.`
+      );
+    },
+    [pushNotice]
+  );
+
 
   const [searchKeyword, setSearchKeyword] = useState("");
   const [syncRootDriveId, setSyncRootDriveId] = useState("");
@@ -5795,6 +5836,14 @@ export function BankDataDashboard({
                                       Folder
                                     </a>
                                   ) : null}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyDocumentLink(doc)}
+                                    title="Salin link kanonis dokumen"
+                                    className="rounded border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 cursor-pointer"
+                                  >
+                                    Salin Link
+                                  </button>
                                   {canUserVerifySpecificDoc(doc) && !isVerified ? (
                                     <button
                                       type="button"
