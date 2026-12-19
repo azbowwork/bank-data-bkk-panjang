@@ -3378,6 +3378,59 @@ export function BankDataDashboard({
     [folders]
   );
 
+  function canToggleFolderLock(folder: { id: string; name: string; pathLabel?: string }) {
+    if (isAdmin || currentUserCrossTeam) return true;
+    if (!isKatim) return false;
+    const myTimker = extractTimkerKeyFromText(currentUserTimker);
+    if (!myTimker) return false;
+    const pathLabel = folder.pathLabel ?? folderPathById.get(folder.id) ?? folder.name;
+    const key = extractTimkerKeyFromText(`${pathLabel} ${folder.name}`);
+    return key === myTimker;
+  }
+
+  async function handleToggleFolderLock(
+    folder: { id: string; name: string; pathLabel?: string },
+    nextLocked: boolean
+  ) {
+    setBusyAction(true);
+    try {
+      const res = await fetch(`/api/folders/${encodeURIComponent(folder.id)}/lock`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ locked: nextLocked }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        pushNotice(
+          "error",
+          nextLocked ? "Gagal Mengunci Folder" : "Gagal Membuka Kunci",
+          data.error || "Gagal mengubah status kunci folder.",
+          "folder"
+        );
+        return;
+      }
+      const updatedVal = typeof data.isLocked === "number" ? data.isLocked : nextLocked ? 1 : 0;
+      setFolders((prev) =>
+        prev.map((item) => (item.id === folder.id ? { ...item, isLocked: updatedVal } : item))
+      );
+      await refreshAuditLogs();
+      pushNotice(
+        "success",
+        nextLocked ? "Folder Dikunci" : "Kunci Folder Dibuka",
+        data.message || `Status kunci '${folder.name}' diperbarui.`,
+        "folder"
+      );
+    } catch {
+      pushNotice(
+        "error",
+        "Kesalahan Jaringan",
+        "Gagal menghubungi server saat mengubah status kunci folder.",
+        "folder"
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  }
   async function handleArchiveFolderTree(folder: FolderItem) {
     if (!canViewArchived || busyAction) return;
     setBusyAction(true);
@@ -5930,6 +5983,16 @@ export function BankDataDashboard({
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
+                        {canToggleFolderLock(lf) ? (
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => handleToggleFolderLock(lf, false)}
+                            className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                          >
+                            Buka Kunci
+                          </button>
+                        ) : null}
                         {canViewArchived ? (
                           <button
                             type="button"
