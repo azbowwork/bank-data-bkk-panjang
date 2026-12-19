@@ -2840,12 +2840,13 @@ export function BankDataDashboard({
           "link"
         );
       } else {
+        const fallbackStamp = new Date().toISOString();
         const createdLink: FolderLinkItem = data.link ?? {
-          id: `${linkingDoc.id}-${linkTargetFolderId}-${Date.now()}`,
+          id: `${linkingDoc.id}-${linkTargetFolderId}-${fallbackStamp}`,
           documentId: linkingDoc.id,
           targetFolderId: linkTargetFolderId,
           linkedBy: currentUser.id,
-          linkedAt: new Date().toISOString(),
+          linkedAt: fallbackStamp,
         };
         setFolderLinksState((prev) => {
           const filtered = prev.filter(
@@ -4099,41 +4100,49 @@ export function BankDataDashboard({
     if (!matchedDoc && documents.length === 0) return;
 
     deepLinkHandledRef.current = true;
-    setActiveTab("folder_explorer");
-
     const resolvedFolderId = targetFolderId || matchedDoc?.folderId || "";
-    if (resolvedFolderId) {
-      setExplorerFolderId(resolvedFolderId);
-      const folderPath = folderPathById.get(resolvedFolderId) ?? "";
-      const timkerMatch = folderPath.match(/TIMKER\s*([1-6])/i);
-      if (timkerMatch) {
-        setSelectedTimkerId(timkerMatch[1]);
+    const folderPath = resolvedFolderId ? (folderPathById.get(resolvedFolderId) ?? "") : "";
+    const timkerMatch = folderPath.match(/TIMKER\s*([1-6])/i);
+    queueMicrotask(() => {
+      setActiveTab("folder_explorer");
+      if (resolvedFolderId) {
+        setExplorerFolderId(resolvedFolderId);
+        if (timkerMatch) {
+          setSelectedTimkerId(timkerMatch[1]);
+        }
       }
-    }
+    });
 
     if (!matchedDoc) {
-      pushNotice(
-        "error",
-        "Dokumen Tidak Ditemukan",
-        "Dokumen pada tautan tidak tersedia atau tidak memiliki akses."
-      );
+      queueMicrotask(() => {
+        pushNotice(
+          "error",
+          "Dokumen Tidak Ditemukan",
+          "Dokumen pada tautan tidak tersedia atau tidak memiliki akses."
+        );
+      });
       return;
     }
 
     const isVisible = visibleDocuments.some((d) => d.id === matchedDoc.id);
     if (!isVisible) {
-      pushNotice(
-        "error",
-        "Akses Dibatasi",
-        "Dokumen berada di cabang terkunci atau di luar hak akses timker Anda."
-      );
+      queueMicrotask(() => {
+        pushNotice(
+          "error",
+          "Akses Dibatasi",
+          "Dokumen berada di cabang terkunci atau di luar hak akses timker Anda."
+        );
+      });
       return;
     }
 
-    setDeepLinkDocId(matchedDoc.id);
-    setDeepLinkModalOpen(true);
-    setDeepLinkEmbedPreview(false);
+    const matchedDocId = matchedDoc.id;
     const previewHref = getDriveDocPreviewHref(matchedDoc);
+    queueMicrotask(() => {
+      setDeepLinkDocId(matchedDocId);
+      setDeepLinkModalOpen(true);
+      setDeepLinkEmbedPreview(false);
+    });
     if (previewHref) {
       let opened: Window | null = null;
       try {
@@ -4142,11 +4151,13 @@ export function BankDataDashboard({
         opened = null;
       }
       if (!opened) {
-        pushNotice(
-          "info",
-          "Preview Menunggu Klik",
-          "Popup diblokir browser. Gunakan tombol Buka Preview pada banner dokumen target."
-        );
+        queueMicrotask(() => {
+          pushNotice(
+            "info",
+            "Preview Menunggu Klik",
+            "Popup diblokir browser. Gunakan tombol Buka Preview pada banner dokumen target."
+          );
+        });
       }
     }
   }, [documents, visibleDocuments, folderPathById, pushNotice]);
@@ -4198,11 +4209,10 @@ export function BankDataDashboard({
     const myTimker = extractTimkerKeyFromText(currentUserTimker);
     if (!myTimker) return [];
     return base.filter((f) => {
-      const pathLabel = folderPathById.get(f.id) ?? f.name;
-      const key = extractTimkerKeyFromText(`${pathLabel} ${f.name}`);
+      const key = extractTimkerKeyFromText(f.name);
       return key === myTimker;
     });
-  }, [hierarchicalFolders, isAdmin, currentUserCrossTeam, currentUserTimker, folderPathById]);
+  }, [hierarchicalFolders, isAdmin, currentUserCrossTeam, currentUserTimker]);
 
   const searchedDocuments = useMemo(() => {
     const kw = searchKeyword.trim().toLowerCase();
