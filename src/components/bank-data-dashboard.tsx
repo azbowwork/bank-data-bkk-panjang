@@ -1374,19 +1374,24 @@ export function BankDataDashboard({
       };
     });
 
+    const getDocSig = (item: (typeof baseResolved)[number]) => {
+      const folderKey = (item.folderId ?? "").trim().toLowerCase();
+      const displayName = (item.fileName || item.title).trim().toLowerCase();
+      return `${folderKey}::${displayName}::${item.effectiveSizeBytes}`;
+    };
+
     const sigCounts = new Map<string, number>();
     for (const item of baseResolved) {
-      const displayName = (item.fileName || item.title).trim().toLowerCase();
-      const sig = `${displayName}::${item.effectiveSizeBytes}`;
+      if (item.isShortcut) continue;
+      const sig = getDocSig(item);
       sigCounts.set(sig, (sigCounts.get(sig) ?? 0) + 1);
     }
 
     return baseResolved.map((item) => {
-      const displayName = (item.fileName || item.title).trim().toLowerCase();
-      const sig = `${displayName}::${item.effectiveSizeBytes}`;
+      const sig = getDocSig(item);
       return {
         ...item,
-        isDuplicateCopy: (sigCounts.get(sig) ?? 0) > 1,
+        isDuplicateCopy: !item.isShortcut && (sigCounts.get(sig) ?? 0) > 1,
       };
     });
   }, [documents, rawDocById]);
@@ -2219,6 +2224,7 @@ export function BankDataDashboard({
     const queue = [...uploadFiles];
     const successNames: string[] = [];
     const failedItems: Array<{ name: string; reason: string }> = [];
+    const duplicateItems: Array<{ name: string; reason: string }> = [];
     const createdDocs: DocumentItem[] = [];
 
     try {
@@ -2279,11 +2285,11 @@ export function BankDataDashboard({
 
           if (res.status === 409) {
             const dupData = await res.json().catch(() => ({}));
-            failedItems.push({
+            duplicateItems.push({
               name: file.name,
               reason:
                 dupData.error ||
-                "Berkas duplikat terdeteksi di folder tujuan; unggahan dilewati.",
+                "Dokumen yang sama sudah ada di folder tujuan.",
             });
             return;
           }
@@ -2335,7 +2341,20 @@ export function BankDataDashboard({
         await refreshAuditLogs();
       }
 
-      if (failedItems.length === 0) {
+      const remainingQueueFiles = queue.filter((f) => {
+        const isFailed = failedItems.some((item) => item.name === f.name);
+        const isDup = duplicateItems.some((item) => item.name === f.name);
+        return isFailed || isDup;
+      });
+
+      const dupSummary =
+        duplicateItems.length > 0
+          ? `Dilewati (${duplicateItems.length} dokumen sama): ${duplicateItems
+              .map((item) => `${item.name} (${item.reason})`)
+              .join(" | ")}`
+          : "";
+
+      if (failedItems.length === 0 && duplicateItems.length === 0) {
         handleClearUploadFiles();
         setUploadTitle("");
         setReplaceTargetDocId("");
@@ -2348,22 +2367,40 @@ export function BankDataDashboard({
             : `${successNames.length} dokumen berhasil diunggah & dikirim ke verifikator.`,
           "upload"
         );
+      } else if (failedItems.length === 0 && duplicateItems.length > 0) {
+        setUploadFiles(remainingQueueFiles);
+        if (successNames.length === 0) {
+          pushNotice(
+            "info",
+            "0 dokumen terunggah (sudah ada dokumen sama)",
+            dupSummary,
+            "upload",
+            9000
+          );
+        } else {
+          pushNotice(
+            "success",
+            `${successNames.length} terunggah, ${duplicateItems.length} dilewati (sudah ada dokumen sama)`,
+            dupSummary,
+            "upload",
+            9000
+          );
+        }
       } else {
-        const remainingFailedFiles = queue.filter((f) =>
-          failedItems.some((item) => item.name === f.name)
-        );
-        setUploadFiles(remainingFailedFiles);
-
+        setUploadFiles(remainingQueueFiles);
         const failureSummary = failedItems
           .map((item) => `${item.name}: ${item.reason}`)
           .join(" | ");
+        const combinedMessage = dupSummary
+          ? `${failureSummary} || ${dupSummary}`
+          : failureSummary;
 
         pushNotice(
           "error",
           successNames.length > 0
-            ? `Sebagian Gagal (${successNames.length} berhasil, ${failedItems.length} gagal)`
+            ? `Sebagian Gagal (${successNames.length} berhasil, ${failedItems.length} gagal${duplicateItems.length > 0 ? `, ${duplicateItems.length} duplikat` : ""})`
             : "Upload Dokumen Gagal",
-          failureSummary,
+          combinedMessage,
           "upload",
           9000
         );
