@@ -5897,7 +5897,7 @@ export function BankDataDashboard({
                                       Preview
                                     </a>
                                   ) : null}
-                                  {!(doc as unknown as Record<string, unknown>).verifiedAt && !(doc as unknown as Record<string, unknown>).isVerified ? (
+                                  {!isVerified ? (
                                     <button
                                       type="button"
                                       onClick={() => handleCopyDocumentLink(doc)}
