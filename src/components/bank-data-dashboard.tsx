@@ -1160,8 +1160,6 @@ export function BankDataDashboard({
     },
     [pushNotice]
   );
-
-
   const [searchKeyword, setSearchKeyword] = useState("");
   const [syncRootDriveId, setSyncRootDriveId] = useState("");
   const [syncCategory, setSyncCategory] = useState<"master_data" | "penilaian">(
@@ -1682,6 +1680,7 @@ export function BankDataDashboard({
       return false;
     });
   }, [
+
     resolvedDocuments,
     isAdmin,
     isAuditor,
@@ -1695,6 +1694,7 @@ export function BankDataDashboard({
     currentUser.id,
     currentUser.email,
   ]);
+
 
   const sortedDocuments = useMemo<ResolvedDocumentItem[]>(() => {
     return [...visibleDocuments].sort((a, b) => {
@@ -4074,6 +4074,59 @@ export function BankDataDashboard({
 
   const folderPathById = hierarchicalFoldersMemoPath;
 
+  const deepLinkHandledRef = useRef(false);
+  useEffect(() => {
+    if (deepLinkHandledRef.current) return;
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const targetFolderId = params.get("folderId");
+    const targetDocId = params.get("docId");
+    if (!targetFolderId && !targetDocId) return;
+
+    const matchedDoc =
+      documents.find((d) => d.id === targetDocId) ??
+      visibleDocuments.find((d) => d.id === targetDocId);
+
+    if (!matchedDoc && documents.length === 0) return;
+
+    deepLinkHandledRef.current = true;
+    setActiveTab("folder_explorer");
+
+    const resolvedFolderId = targetFolderId || matchedDoc?.folderId || "";
+    if (resolvedFolderId) {
+      setExplorerFolderId(resolvedFolderId);
+      const folderPath = folderPathById.get(resolvedFolderId) ?? "";
+      const timkerMatch = folderPath.match(/TIMKER\s*([1-6])/i);
+      if (timkerMatch) {
+        setSelectedTimkerId(timkerMatch[1]);
+      }
+    }
+
+    if (!matchedDoc) {
+      pushNotice(
+        "error",
+        "Dokumen Tidak Ditemukan",
+        "Dokumen pada tautan tidak tersedia atau tidak memiliki akses."
+      );
+      return;
+    }
+
+    const isVisible = visibleDocuments.some((d) => d.id === matchedDoc.id);
+    if (!isVisible) {
+      pushNotice(
+        "error",
+        "Akses Dibatasi",
+        "Dokumen berada di cabang terkunci atau di luar hak akses timker Anda."
+      );
+      return;
+    }
+
+    const previewHref = getDriveDocPreviewHref(matchedDoc);
+    if (previewHref) {
+      window.open(previewHref, "_blank", "noopener,noreferrer");
+    }
+  }, [documents, visibleDocuments, folderPathById, pushNotice]);
+
   const childrenByParentAll = useMemo(() => {
     const map = new Map<string | null, FolderItem[]>();
     for (const f of folders) {
@@ -5836,14 +5889,6 @@ export function BankDataDashboard({
                                       Folder
                                     </a>
                                   ) : null}
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCopyDocumentLink(doc)}
-                                    title="Salin link kanonis dokumen"
-                                    className="rounded border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 cursor-pointer"
-                                  >
-                                    Salin Link
-                                  </button>
                                   {canUserVerifySpecificDoc(doc) && !isVerified ? (
                                     <button
                                       type="button"
@@ -6039,7 +6084,23 @@ export function BankDataDashboard({
                         return (
                           <div key={doc.id} className="py-2.5 space-y-2">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="min-w-0 flex-1">
+                              <div className="min-w-0 flex-1 flex items-start gap-2">
+                                {canLinkAssessment ? (
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Pilih ${doc.fileName || doc.title}`}
+                                    checked={selectedDocIds.includes(doc.id)}
+                                    onChange={() =>
+                                      setSelectedDocIds((prev) =>
+                                        prev.includes(doc.id)
+                                          ? prev.filter((id) => id !== doc.id)
+                                          : [...prev, doc.id]
+                                      )
+                                    }
+                                    className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer shrink-0"
+                                  />
+                                ) : null}
+                                <div className="min-w-0 flex-1">
                                 <p className="text-xs font-semibold text-slate-900 truncate">
                                   {doc.fileName || doc.title}
                                 </p>
@@ -6048,6 +6109,7 @@ export function BankDataDashboard({
                                   {(doc.effectiveSizeBytes / 1024).toFixed(1)}{" "}
                                   KB
                                 </p>
+                                </div>
                               </div>
 
                               <div className="flex items-center gap-1.5">
@@ -6089,19 +6151,6 @@ export function BankDataDashboard({
                                         </button>
                                       );
                                     })()}
-                                    <label className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 cursor-pointer select-none whitespace-nowrap shrink-0">
-                                      <input
-                                        type="checkbox"
-                                        checked={selectedDocIds.includes(doc.id)}
-                                        onChange={() =>
-                                          setSelectedDocIds((prev) =>
-                                            prev.includes(doc.id) ? prev.filter((id) => id !== doc.id) : [...prev, doc.id]
-                                          )
-                                        }
-                                        className="h-3.5 w-3.5 rounded border-slate-300 text-teal-700"
-                                      />
-                                      Pilih
-                                    </label>
                                     <button
                                       type="button"
                                       onClick={() => setExpandedExplorerLinkDocId(isLinkExpanded ? null : doc.id)}
