@@ -9,6 +9,7 @@ import {
   normalizeTimker,
   type AppRole,
   type UserRole,
+  canVerifyDocumentInTimker,
 } from "@/lib/rbac";
 import { ActiveRoleSwitcher } from "@/components/active-role-switcher";
 import { RegisterExportPanel } from "@/components/register-export-panel";
@@ -1524,18 +1525,39 @@ export function BankDataDashboard({
     });
   }, [visibleDocuments]);
 
-  const scopedVerificationDocuments = useMemo<ResolvedDocumentItem[]>(() => {
-    return sortedDocuments;
-  }, [sortedDocuments]);
+  const resolveDocTimkerKey = useCallback(
+    (doc: DocumentItem): string | null => {
+      const direct = extractTimkerKeyFromText(doc.timkerCode);
+      if (direct) return direct;
+      const rawPath =
+        hierarchicalFoldersMemoPath.get(doc.folderId) ??
+        folderById.get(doc.folderId)?.name ??
+        doc.folderId ??
+        "";
+      return extractTimkerKeyFromText(rawPath) || extractTimkerKeyFromText(doc.createdByLabel);
+    },
+    [hierarchicalFoldersMemoPath, folderById]
+  );
 
   const canUserVerifySpecificDoc = useCallback(
     (doc: DocumentItem): boolean => {
-      if (isAdmin || isKatim || isVerifikator || canVerifyDoc) return true;
-      return false;
+      if (!canVerifyDoc) return false;
+      if (isAdmin) return true;
+      const docTimker = resolveDocTimkerKey(doc) ?? undefined;
+      return canVerifyDocumentInTimker({
+        roles: userRolesList,
+        activeRole: effectiveRole,
+        userTimker: currentUserTimker ?? undefined,
+        docTimker,
+      });
     },
-    [isAdmin, isKatim, isVerifikator, canVerifyDoc]
+    [canVerifyDoc, isAdmin, resolveDocTimkerKey, userRolesList, effectiveRole, currentUserTimker]
   );
 
+  const scopedVerificationDocuments = useMemo<ResolvedDocumentItem[]>(() => {
+    if (isAdmin) return sortedDocuments;
+    return sortedDocuments.filter((doc) => canUserVerifySpecificDoc(doc));
+  }, [sortedDocuments, isAdmin, canUserVerifySpecificDoc]);
   const pendingUploadVerificationDocs = useMemo(
     () =>
       scopedVerificationDocuments.filter((d) =>
