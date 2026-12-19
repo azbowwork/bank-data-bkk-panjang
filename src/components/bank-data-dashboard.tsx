@@ -1506,7 +1506,28 @@ export function BankDataDashboard({
       const docFolder = folderById.get(doc.folderId);
       if (docFolder?.isArchived === 1) return false;
       if (isAdmin || isAuditor || currentUserCrossTeam) return true;
-      if (doc.folderId && lockedBranchIds.has(doc.folderId) && !canViewLockedFolderBranch(doc.folderId)) return false;
+      if (doc.folderId && lockedBranchIds.has(doc.folderId)) {
+        const myTimker = isKatim ? extractTimkerKeyFromText(currentUserTimker) : null;
+        let allowed = false;
+        if (myTimker) {
+          const visited = new Set<string>();
+          let curId: string | null | undefined = doc.folderId;
+          const names: string[] = [];
+          while (curId && !visited.has(curId)) {
+            visited.add(curId);
+            const f = folderById.get(curId);
+            if (!f) break;
+            if (f.name) names.push(f.name);
+            const directKey = extractTimkerKeyFromText(f.name);
+            if (directKey) { allowed = directKey === myTimker; break; }
+            curId = f.parentId ?? null;
+          }
+          if (!allowed && names.length > 0) {
+            allowed = extractTimkerKeyFromText(names.join(" ")) === myTimker;
+          }
+        }
+        if (!allowed) return false;
+      }
 
       if (allowedTimkerFolderIds && allowedTimkerFolderIds.size > 0) {
         if (allowedTimkerFolderIds.has(doc.folderId)) return true;
