@@ -1148,7 +1148,7 @@ export function BankDataDashboard({
 
   const visibleFolders = useMemo(() => {
     if (isAdmin) return activeFolders;
-    return activeFolders.filter((f) => !lockedBranchIds.has(f.id));
+    return activeFolders.filter((f) => !lockedBranchIds.has(f.id) || canViewLockedFolderBranch(f.id));
   }, [activeFolders, isAdmin, lockedBranchIds]);
 
   const hierarchicalFolders = useMemo(
@@ -1482,7 +1482,7 @@ export function BankDataDashboard({
       const docFolder = folderById.get(doc.folderId);
       if (docFolder?.isArchived === 1) return false;
       if (isAdmin || isAuditor || currentUserCrossTeam) return true;
-      if (doc.folderId && lockedBranchIds.has(doc.folderId)) return false;
+      if (doc.folderId && lockedBranchIds.has(doc.folderId) && !canViewLockedFolderBranch(doc.folderId)) return false;
 
       if (allowedTimkerFolderIds && allowedTimkerFolderIds.size > 0) {
         if (allowedTimkerFolderIds.has(doc.folderId)) return true;
@@ -3408,6 +3408,23 @@ export function BankDataDashboard({
     [folders]
   );
 
+  function canViewLockedFolderBranch(folderId: string | null | undefined) {
+    if (isAdmin || isAuditor || currentUserCrossTeam) return true;
+    if (!isKatim || !folderId) return false;
+    const myTimker = extractTimkerKeyFromText(currentUserTimker);
+    if (!myTimker) return false;
+    const visited = new Set<string>();
+    let curId: string | null | undefined = folderId;
+    while (curId && !visited.has(curId)) {
+      visited.add(curId);
+      const f = folderById.get(curId);
+      const pathLabel = folderPathById.get(curId) ?? f?.name ?? "";
+      const key = extractTimkerKeyFromText(`${pathLabel} ${f?.name ?? ""}`);
+      if (key) return key === myTimker;
+      curId = f?.parentId ?? null;
+    }
+    return false;
+  }
   function canToggleFolderLock(folder: { id: string; name: string; pathLabel?: string }) {
     if (isAdmin || currentUserCrossTeam) return true;
     if (!isKatim) return false;
