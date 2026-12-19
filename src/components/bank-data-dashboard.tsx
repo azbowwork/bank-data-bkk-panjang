@@ -1110,6 +1110,7 @@ export function BankDataDashboard({
 
   const [linkingDoc, setLinkingDoc] = useState<DocumentItem | null>(null);
   const [linkTargetFolderId, setLinkTargetFolderId] = useState<string>("");
+  const [lockTargetFolderId, setLockTargetFolderId] = useState<string>("");
 
   const [selectedTimkerId, setSelectedTimkerId] = useState<string>("");
   const [explorerFolderId, setExplorerFolderId] = useState<string>("");
@@ -5953,14 +5954,49 @@ export function BankDataDashboard({
 
           {activeTab === "locked_folders" && canViewLockedFolders ? (
             <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">
-                  Folder Terkunci ({lockedFolders.length})
-                </h2>
-                <p className="text-[11px] text-slate-500">
-                  Folder yang ditandai terkunci untuk menjaga kestabilan arsip
-                  atau struktur penilaian.
-                </p>
+                            <div className="flex flex-wrap items-end justify-between gap-3">
+<div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Folder Terkunci ({lockedFolders.length})
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Folder yang ditandai terkunci untuk menjaga kestabilan arsip
+                    atau struktur penilaian.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={lockTargetFolderId}
+                    onChange={(e) => setLockTargetFolderId(e.target.value)}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                  >
+                    <option value="">Pilih folder untuk dikunci...</option>
+                    {hierarchicalFolders
+                      .filter((f) => !f.isLocked && canToggleFolderLock(f))
+                      .map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.pathLabel}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={busyAction || !lockTargetFolderId}
+                    onClick={() => {
+                      const target = hierarchicalFolders.find((f) => f.id === lockTargetFolderId);
+                      if (target) {
+                        void handleToggleFolderLock(
+                          { id: target.id, name: target.name, pathLabel: target.pathLabel },
+                          true
+                        );
+                        setLockTargetFolderId("");
+                      }
+                    }}
+                    className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    Kunci Folder
+                  </button>
+                </div>
               </div>
 
               {lockedFolders.length === 0 ? (
