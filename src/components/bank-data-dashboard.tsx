@@ -4075,6 +4075,7 @@ export function BankDataDashboard({
   const folderPathById = hierarchicalFoldersMemoPath;
 
   const deepLinkHandledRef = useRef(false);
+  const [deepLinkDocId, setDeepLinkDocId] = useState<string | null>(null);
   useEffect(() => {
     if (deepLinkHandledRef.current) return;
     if (typeof window === "undefined") return;
@@ -4121,9 +4122,22 @@ export function BankDataDashboard({
       return;
     }
 
+    setDeepLinkDocId(matchedDoc.id);
     const previewHref = getDriveDocPreviewHref(matchedDoc);
     if (previewHref) {
-      window.open(previewHref, "_blank", "noopener,noreferrer");
+      let opened: Window | null = null;
+      try {
+        opened = window.open(previewHref, "_blank", "noopener,noreferrer");
+      } catch {
+        opened = null;
+      }
+      if (!opened) {
+        pushNotice(
+          "info",
+          "Preview Menunggu Klik",
+          "Popup diblokir browser. Gunakan tombol Buka Preview pada banner dokumen target."
+        );
+      }
     }
   }, [documents, visibleDocuments, folderPathById, pushNotice]);
 
@@ -6059,6 +6073,48 @@ export function BankDataDashboard({
                     ) : null}
                   </div>
 
+                  {(() => {
+                    const deepLinkDoc = deepLinkDocId
+                      ? explorerDocs.find((d) => d.id === deepLinkDocId) ??
+                        visibleDocuments.find((d) => d.id === deepLinkDocId) ??
+                        documents.find((d) => d.id === deepLinkDocId) ??
+                        null
+                      : null;
+                    if (!deepLinkDoc) return null;
+                    const deepLinkPreviewHref = getDriveDocPreviewHref(deepLinkDoc);
+                    return (
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-300 bg-teal-50/90 px-3 py-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-800">
+                            Dokumen Target dari Tautan
+                          </p>
+                          <p className="text-xs font-bold text-slate-900 truncate">
+                            {deepLinkDoc.fileName || deepLinkDoc.title || deepLinkDoc.id}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {deepLinkPreviewHref ? (
+                            <a
+                              href={deepLinkPreviewHref}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                            >
+                              Buka Preview
+                            </a>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => setDeepLinkDocId(null)}
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            Tutup
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {!explorerFolderId ? (
                     <p className="py-8 text-center text-xs text-slate-500">
                       Pilih kartu Timker atau klik salah satu folder pada pohon
@@ -6082,7 +6138,14 @@ export function BankDataDashboard({
                           doc.folderId;
 
                         return (
-                          <div key={doc.id} className="py-2.5 space-y-2">
+                          <div
+                            key={doc.id}
+                            className={`py-2.5 space-y-2 ${
+                              deepLinkDocId === doc.id
+                                ? "rounded-xl border border-teal-400 bg-teal-50/70 px-2.5"
+                                : ""
+                            }`}
+                          >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="min-w-0 flex-1 flex items-start gap-2">
                                 {canLinkAssessment ? (
