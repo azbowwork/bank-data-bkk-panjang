@@ -3285,7 +3285,7 @@ export function BankDataDashboard({
           roles: normalizedRoles,
           rolesJson: JSON.stringify(normalizedRoles),
           timker: normalizedTimker,
-          crossTeamAccess: effectiveFlag,
+          crossTeamAccess: Boolean(userCrossTeamAccess),
           isActive: userActive ? 1 : 0,
         }),
       });
