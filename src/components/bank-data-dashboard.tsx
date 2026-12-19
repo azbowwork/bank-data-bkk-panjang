@@ -1146,10 +1146,42 @@ export function BankDataDashboard({
   const isAdmin =
     roleLower === "admin" || userRolesList.includes("admin");
 
+  const folderById = useMemo(() => {
+    const map = new Map<string, FolderItem>();
+    for (const f of folders) map.set(f.id, f);
+    return map;
+  }, [folders]);
+
+  const isKatim =
+    roleLower === "katim" || userRolesList.includes("katim");
+  const isArsiparis =
+    roleLower === "arsiparis" || userRolesList.includes("arsiparis");
+  const isVerifikator =
+    roleLower === "verifikator" || userRolesList.includes("verifikator");
+  const isAuditor =
+    roleLower === "auditor" || userRolesList.includes("auditor");
+
   const visibleFolders = useMemo(() => {
-    if (isAdmin) return activeFolders;
-    return activeFolders.filter((f) => !lockedBranchIds.has(f.id) || canViewLockedFolderBranch(f.id));
-  }, [activeFolders, isAdmin, lockedBranchIds]);
+    if (isAdmin || isAuditor || currentUserCrossTeam) return activeFolders;
+    const myTimker = isKatim ? extractTimkerKeyFromText(currentUserTimker) : null;
+    return activeFolders.filter((f) => {
+      if (!lockedBranchIds.has(f.id)) return true;
+      if (!myTimker) return false;
+      const visited = new Set<string>();
+      let curId: string | null | undefined = f.id;
+      const names: string[] = [];
+      while (curId && !visited.has(curId)) {
+        visited.add(curId);
+        const cur = folderById.get(curId);
+        if (!cur) break;
+        if (cur.name) names.push(cur.name);
+        const directKey = extractTimkerKeyFromText(cur.name);
+        if (directKey) return directKey === myTimker;
+        curId = cur.parentId ?? null;
+      }
+      return extractTimkerKeyFromText(names.join(" ")) === myTimker;
+    });
+  }, [activeFolders, isAdmin, isAuditor, currentUserCrossTeam, isKatim, currentUserTimker, lockedBranchIds, folderById]);
 
   const hierarchicalFolders = useMemo(
     () => buildHierarchicalFolders(visibleFolders),
@@ -1199,13 +1231,6 @@ export function BankDataDashboard({
     [folders, penilaianBranchIds]
   );
 
-  const isKatim =
-    roleLower === "katim" || userRolesList.includes("katim");
-  const isArsiparis =
-    roleLower === "arsiparis" || userRolesList.includes("arsiparis");
-  const isVerifikator =
-    roleLower === "verifikator" || userRolesList.includes("verifikator");
-  const isAuditor =
     roleLower === "auditor" || userRolesList.includes("auditor");
   const isEvaluatorRole =
     isAdmin ||
@@ -1282,11 +1307,7 @@ export function BankDataDashboard({
     for (const f of folders) map.set(f.id, f.parentId ?? null);
     return map;
   }, [folders]);
-  const folderById = useMemo(() => {
-    const map = new Map<string, FolderItem>();
-    for (const f of folders) map.set(f.id, f);
-    return map;
-  }, [folders]);
+
 
   const canViewLockedFolderBranch = useCallback(
     (folderId: string | null | undefined) => {
