@@ -4076,6 +4076,8 @@ export function BankDataDashboard({
 
   const deepLinkHandledRef = useRef(false);
   const [deepLinkDocId, setDeepLinkDocId] = useState<string | null>(null);
+  const [deepLinkModalOpen, setDeepLinkModalOpen] = useState(false);
+  const [deepLinkEmbedPreview, setDeepLinkEmbedPreview] = useState(false);
   useEffect(() => {
     if (deepLinkHandledRef.current) return;
     if (typeof window === "undefined") return;
@@ -4123,6 +4125,8 @@ export function BankDataDashboard({
     }
 
     setDeepLinkDocId(matchedDoc.id);
+    setDeepLinkModalOpen(true);
+    setDeepLinkEmbedPreview(false);
     const previewHref = getDriveDocPreviewHref(matchedDoc);
     if (previewHref) {
       let opened: Window | null = null;
@@ -7506,9 +7510,100 @@ export function BankDataDashboard({
             </section>
           ) : null}
         </main>
+      {deepLinkModalOpen && deepLinkDocId ? (() => {
+        const targetDoc =
+          documents.find((d) => d.id === deepLinkDocId) ??
+          visibleDocuments.find((d) => d.id === deepLinkDocId) ??
+          null;
+        if (!targetDoc) return null;
+        const previewHref = getDriveDocPreviewHref(targetDoc);
+        const folderHref = getDriveDocFolderHref(targetDoc, folderById);
+        const targetPath = folderPathById.get(targetDoc.folderId ?? "") ?? "Folder Dokumen";
+        return (
+          <div
+            data-testid="deeplink-center-modal"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[1px]"
+            onClick={() => setDeepLinkModalOpen(false)}
+          >
+            <div
+              className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-slate-200 bg-teal-50/80 px-5 py-4">
+                <div className="min-w-0">
+                  <span className="inline-block rounded-md bg-teal-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                    Dokumen Target dari Tautan
+                  </span>
+                  <h3 className="mt-1.5 text-sm font-bold text-slate-900 break-words">
+                    {targetDoc.fileName || targetDoc.title || targetDoc.id}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-600 truncate">{targetPath}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDeepLinkModalOpen(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                >
+                  Tutup
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <p className="text-xs text-slate-600">
+                  Konteks folder sudah diarahkan di latar belakang. Anda bisa membuka preview langsung di tab baru atau mencoba memuatnya di dalam popup ini.
+                </p>
+
+                {deepLinkEmbedPreview && previewHref ? (
+                  <div className="h-[360px] w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+                    <iframe
+                      src={previewHref}
+                      title={targetDoc.fileName || targetDoc.title || "Preview Dokumen"}
+                      className="h-full w-full border-0"
+                    />
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {previewHref ? (
+                    <button
+                      type="button"
+                      onClick={() => setDeepLinkEmbedPreview((v) => !v)}
+                      className="rounded-lg border border-teal-300 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                    >
+                      {deepLinkEmbedPreview ? "Sembunyikan Frame" : "Preview di Sini"}
+                    </button>
+                  ) : null}
+                  {previewHref ? (
+                    <a
+                      href={previewHref}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                    >
+                      Buka Preview Tab Baru
+                    </a>
+                  ) : null}
+                  {folderHref ? (
+                    <a
+                      href={folderHref}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Buka Folder Drive
+                    </a>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })() : null}
+
       </div>
 
       <OperationPopup notices={notices} onDismiss={dismissNotice} />
     </div>
+
   );
 }
