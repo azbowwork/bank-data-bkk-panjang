@@ -1043,17 +1043,10 @@ export function BankDataDashboard({
     [folders]
   );
 
-  const hierarchicalFolders = useMemo(
-    () => buildHierarchicalFolders(activeFolders),
-    [activeFolders]
-  );
-
-  const penilaianBranchIds = useMemo(() => {
+  const lockedBranchIds = useMemo(() => {
     const blocked = new Set<string>();
     for (const f of activeFolders) {
-      const cat = (f.category ?? "").trim().toLowerCase();
-      const name = (f.name ?? "").trim().toLowerCase();
-      if (cat === "penilaian" || name === "penilaian") {
+      if (f.isLocked === 1) {
         blocked.add(f.id);
       }
     }
@@ -1068,28 +1061,8 @@ export function BankDataDashboard({
       }
     }
     return blocked;
-  }, [folders]);
+  }, [activeFolders]);
 
-  const uploadableFolders = useMemo(
-    () => activeFolders.filter((f) => !penilaianBranchIds.has(f.id)),
-    [activeFolders, penilaianBranchIds]
-  );
-
-  const hierarchicalUploadFolders = useMemo(
-    () => buildHierarchicalFolders(uploadableFolders),
-    [uploadableFolders]
-  );
-
-  const penilaianTargetFolders = useMemo(
-    () =>
-      activeFolders.filter((f) => {
-        if (!penilaianBranchIds.has(f.id)) return false;
-        const isRootPenilaian =
-          (f.name ?? "").trim().toLowerCase() === "penilaian";
-        return !isRootPenilaian;
-      }),
-    [folders, penilaianBranchIds]
-  );
 
   const [searchKeyword, setSearchKeyword] = useState("");
   const [syncRootDriveId, setSyncRootDriveId] = useState("");
@@ -1172,6 +1145,60 @@ export function BankDataDashboard({
   const roleLower = (effectiveRole ?? "").toLowerCase();
   const isAdmin =
     roleLower === "admin" || userRolesList.includes("admin");
+
+  const visibleFolders = useMemo(() => {
+    if (isAdmin) return activeFolders;
+    return activeFolders.filter((f) => !lockedBranchIds.has(f.id));
+  }, [activeFolders, isAdmin, lockedBranchIds]);
+
+  const hierarchicalFolders = useMemo(
+    () => buildHierarchicalFolders(visibleFolders),
+    [visibleFolders]
+  );
+
+  const penilaianBranchIds = useMemo(() => {
+    const blocked = new Set<string>();
+    for (const f of activeFolders) {
+      const cat = (f.category ?? "").trim().toLowerCase();
+      const name = (f.name ?? "").trim().toLowerCase();
+      if (cat === "penilaian" || name === "penilaian") {
+        blocked.add(f.id);
+      }
+    }
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const f of activeFolders) {
+        if (!blocked.has(f.id) && f.parentId && blocked.has(f.parentId)) {
+          blocked.add(f.id);
+          changed = true;
+        }
+      }
+    }
+    return blocked;
+  }, [folders]);
+
+  const uploadableFolders = useMemo(
+    () => visibleFolders.filter((f) => !penilaianBranchIds.has(f.id)),
+    [visibleFolders, penilaianBranchIds]
+  );
+
+  const hierarchicalUploadFolders = useMemo(
+    () => buildHierarchicalFolders(uploadableFolders),
+    [uploadableFolders]
+  );
+
+  const penilaianTargetFolders = useMemo(
+    () =>
+      visibleFolders.filter((f) => {
+        if (!penilaianBranchIds.has(f.id)) return false;
+        const isRootPenilaian =
+          (f.name ?? "").trim().toLowerCase() === "penilaian";
+        return !isRootPenilaian;
+      }),
+    [folders, penilaianBranchIds]
+  );
+
   const isKatim =
     roleLower === "katim" || userRolesList.includes("katim");
   const isArsiparis =
@@ -6050,28 +6077,7 @@ export function BankDataDashboard({
                             Arsipkan
                           </button>
                         ) : null}
-                        {canManageFolders ? (
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() =>
-                              handleToggleLockFolder({
-                                id: lf.id,
-                                name: lf.name,
-                                category: lf.category,
-                                parentId: lf.parentId,
-                                googleDriveFolderId: "",
-                                isLocked: 1,
-                                createdBy: "",
-                                createdAt: "",
-                              })
-                            }
-                            className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
-                          >
-                            Buka Kunci
-                          </button>
-                        ) : null}
-                      </div>
+                                              </div>
                     </div>
                   ))}
                 </div>
