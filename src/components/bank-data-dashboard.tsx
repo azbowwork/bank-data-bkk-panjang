@@ -4661,18 +4661,7 @@ export function BankDataDashboard({
 
           <div className="flex flex-wrap items-center gap-2">
 
-            {canViewPenilaianDriveShortcut && penilaianRootDriveUrl ? (
-              <a
-                href={penilaianRootDriveUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="rounded-lg border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 flex items-center gap-1.5"
-              >
-                <span>GDrive Penilaian</span>
-              </a>
-            ) : null}
-
-            {canViewVerificationBell ? (
+{canViewVerificationBell ? (
               <button
                 type="button"
                 onClick={() => {
