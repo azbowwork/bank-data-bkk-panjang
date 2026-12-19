@@ -496,9 +496,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (error) {
     const message =
-      error instanceof Error
-        ? error.message
-        : "Terjadi kesalahan saat sinkronisasi folder Google Drive.";
+      "Terjadi kesalahan saat sinkronisasi folder Google Drive.";
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

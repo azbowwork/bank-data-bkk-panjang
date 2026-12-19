@@ -212,7 +212,7 @@ export async function PATCH(
     });
   } catch (err) {
     const msg =
-      err instanceof Error ? err.message : "Gagal memperbarui akun.";
+      "Gagal memperbarui akun.";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
@@ -283,7 +283,7 @@ export async function DELETE(
     });
   } catch (err) {
     const msg =
-      err instanceof Error ? err.message : "Gagal menghapus akun.";
+      "Gagal menghapus akun.";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

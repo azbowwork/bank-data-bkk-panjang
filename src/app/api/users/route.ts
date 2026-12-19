@@ -261,7 +261,7 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     const msg =
-      err instanceof Error ? err.message : "Gagal menyimpan data akun.";
+      "Gagal menyimpan data akun.";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

@@ -166,7 +166,7 @@ export async function DELETE(
     });
   } catch (err) {
     const msg =
-      err instanceof Error ? err.message : "Gagal menghapus dokumen.";
+      "Gagal menghapus dokumen.";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

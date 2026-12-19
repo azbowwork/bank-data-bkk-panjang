@@ -242,9 +242,7 @@ export async function GET(req: NextRequest) {
     });
   } catch (err) {
     const msg =
-      err instanceof Error
-        ? err.message
-        : "Gagal memuat struktur subfolder penilaian.";
+      "Gagal memuat struktur subfolder penilaian.";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
