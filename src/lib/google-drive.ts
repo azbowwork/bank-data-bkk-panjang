@@ -22,6 +22,83 @@ export interface CreatedDriveFolder {
   webViewLink: string | null;
 }
 
+export interface GoogleServiceAccountCredentials {
+  clientEmail: string;
+  privateKey: string;
+}
+
+function normalizePrivateKey(value: string): string {
+  return value.trim().replace(/^["']|["']$/g, "").replace(/\\n/g, "\n").trim();
+}
+
+export function resolveGoogleServiceAccountCredentials(): GoogleServiceAccountCredentials | null {
+  const jsonEnv = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
+  if (jsonEnv) {
+    try {
+      const parsed = JSON.parse(
+        jsonEnv.startsWith("{")
+          ? jsonEnv
+          : Buffer.from(jsonEnv, "base64").toString("utf8")
+      ) as { client_email?: unknown; private_key?: unknown };
+      if (
+        typeof parsed.client_email === "string" &&
+        typeof parsed.private_key === "string" &&
+        parsed.client_email.trim() &&
+        parsed.private_key.trim()
+      ) {
+        return {
+          clientEmail: parsed.client_email.trim(),
+          privateKey: normalizePrivateKey(parsed.private_key),
+        };
+      }
+    } catch {
+      // Lanjut ke variabel env terpisah bila JSON tidak valid
+    }
+  }
+
+  const clientEmail = (
+    process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL ||
+    process.env.GOOGLE_CLIENT_EMAIL ||
+    ""
+  ).trim();
+  const rawPrivateKey =
+    process.env.GOOGLE_PRIVATE_KEY ||
+    process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY ||
+    "";
+  const privateKey = normalizePrivateKey(rawPrivateKey);
+
+  if (!clientEmail || !privateKey) return null;
+  return { clientEmail, privateKey };
+}
+
+export function createGoogleDriveClientFromEnv(options?: {
+  allowServiceAccountWithoutOAuth?: boolean;
+}) {
+  const oauthClientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
+  const oauthClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
+  const oauthRefreshToken = process.env.GOOGLE_OAUTH_REFRESH_TOKEN?.trim();
+
+  if (oauthClientId && oauthClientSecret && oauthRefreshToken) {
+    const oauth2Client = new google.auth.OAuth2(oauthClientId, oauthClientSecret);
+    oauth2Client.setCredentials({ refresh_token: oauthRefreshToken });
+    return google.drive({ version: "v3", auth: oauth2Client });
+  }
+
+  const creds = resolveGoogleServiceAccountCredentials();
+  if (!creds) return null;
+
+  if (options?.allowServiceAccountWithoutOAuth === false) {
+    return null;
+  }
+
+  const authClient = new google.auth.JWT({
+    email: creds.clientEmail,
+    key: creds.privateKey,
+    scopes: ["https://www.googleapis.com/auth/drive"],
+  });
+  return google.drive({ version: "v3", auth: authClient });
+}
+
 export interface UploadedDriveFile {
   id: string;
   name: string;
@@ -50,15 +127,8 @@ function getDriveClient() {
     return google.drive({ version: "v3", auth: oauth2Client });
   }
 
-  const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL?.trim();
-  const privateKey = (
-    process.env.GOOGLE_PRIVATE_KEY ||
-    process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY
-  )
-    ?.replace(/\\n/g, "\n")
-    .trim();
-
-  if (!clientEmail || !privateKey) {
+  const creds = resolveGoogleServiceAccountCredentials();
+  if (!creds) {
     throw new Error(
       "Kredensial Google Drive belum diatur. Isi GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, dan GOOGLE_OAUTH_REFRESH_TOKEN (atau Service Account)."
     );
@@ -66,8 +136,8 @@ function getDriveClient() {
 
   const auth = new google.auth.GoogleAuth({
     credentials: {
-      client_email: clientEmail,
-      private_key: privateKey,
+      client_email: creds.clientEmail,
+      private_key: creds.privateKey,
     },
     scopes: ["https://www.googleapis.com/auth/drive"],
   });

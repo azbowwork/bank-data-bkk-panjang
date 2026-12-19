@@ -1,67 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { google } from "googleapis";
+import { createGoogleDriveClientFromEnv } from "@/lib/google-drive";
 import { auth } from "@/auth";
 import { db } from "@/db";
 import { documentAssessmentLinks, documents, folderLinks } from "@/db/schema";
 import { recordAuditLog } from "@/lib/audit";
 
 function getDriveClient() {
-  const oauthClientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
-  const oauthClientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
-  const oauthRefreshToken = process.env.GOOGLE_OAUTH_REFRESH_TOKEN?.trim();
-
-  if (oauthClientId && oauthClientSecret && oauthRefreshToken) {
-    const oauth2Client = new google.auth.OAuth2(oauthClientId, oauthClientSecret);
-    oauth2Client.setCredentials({ refresh_token: oauthRefreshToken });
-    return google.drive({ version: "v3", auth: oauth2Client });
-  }
-
-  const jsonEnv = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
-  if (jsonEnv) {
-    try {
-      const parsed = JSON.parse(
-        jsonEnv.startsWith("{")
-          ? jsonEnv
-          : Buffer.from(jsonEnv, "base64").toString("utf8")
-      );
-      if (parsed.client_email && parsed.private_key) {
-        const authClient = new google.auth.JWT({
-          email: parsed.client_email,
-          key: String(parsed.private_key).replace(/\\n/g, "\n"),
-          scopes: ["https://www.googleapis.com/auth/drive"],
-        });
-        return google.drive({ version: "v3", auth: authClient });
-      }
-    } catch {
-      // Lanjut ke env terpisah bila JSON tidak valid
-    }
-  }
-
-  const clientEmail = (
-    process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL ||
-    process.env.GOOGLE_CLIENT_EMAIL ||
-    ""
-  ).trim();
-  const privateKey = (
-    process.env.GOOGLE_PRIVATE_KEY ||
-    process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY ||
-    ""
-  )
-    .replace(/\\n/g, "\n")
-    .trim();
-
-  if (!clientEmail || !privateKey) return null;
-
-  const authClient = new google.auth.JWT({
-    email: clientEmail,
-    key: privateKey,
-    scopes: ["https://www.googleapis.com/auth/drive"],
-  });
-
-  return google.drive({ version: "v3", auth: authClient });
+  return createGoogleDriveClientFromEnv();
 }
-
 export async function DELETE(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }

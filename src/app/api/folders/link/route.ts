@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { google } from "googleapis";
+import { createGoogleDriveClientFromEnv } from "@/lib/google-drive";
 import { auth } from "@/auth";
 import { db } from "@/db";
 import { documents, folderLinks, folders } from "@/db/schema";
@@ -40,56 +41,8 @@ export async function GET() {
 }
 
 function getDriveClient() {
-  const jsonEnv = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
-  if (jsonEnv) {
-    try {
-      const parsed = JSON.parse(
-        jsonEnv.startsWith("{")
-          ? jsonEnv
-          : Buffer.from(jsonEnv, "base64").toString("utf8")
-      );
-      if (parsed.client_email && parsed.private_key) {
-        const authClient = new google.auth.JWT({
-          email: parsed.client_email,
-          key: String(parsed.private_key).replace(/\\n/g, "\n"),
-          scopes: ["https://www.googleapis.com/auth/drive"],
-        });
-        return google.drive({ version: "v3", auth: authClient });
-      }
-    } catch {
-      // Lanjut ke variabel env terpisah bila JSON tidak valid
-    }
-  }
-
-  const clientEmail = (
-    process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL ||
-    process.env.GOOGLE_CLIENT_EMAIL ||
-    ""
-  ).trim();
-
-  const rawPrivateKey =
-    process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY ||
-    process.env.GOOGLE_PRIVATE_KEY ||
-    "";
-
-  const cleanedKey = rawPrivateKey
-    .trim()
-    .replace(/^["']|["']$/g, "")
-    .replace(/\\n/g, "\n");
-
-  if (!clientEmail || !cleanedKey) {
-    return null;
-  }
-
-  const authClient = new google.auth.JWT({
-    email: clientEmail,
-    key: cleanedKey,
-    scopes: ["https://www.googleapis.com/auth/drive"],
-  });
-
-  return google.drive({ version: "v3", auth: authClient });
+  return createGoogleDriveClientFromEnv();
 }
-
 export async function POST(req: NextRequest) {
   try {
     const session = await auth();
