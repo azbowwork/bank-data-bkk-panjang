@@ -1586,7 +1586,6 @@ export function BankDataDashboard({
     rawDocById,
     folderLinksState,
     currentUserTimker,
-    hierarchicalFoldersMemoPath,
     lockedBranchIds,
     folderById,
     currentUser.id,
