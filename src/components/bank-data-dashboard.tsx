@@ -1573,17 +1573,37 @@ export function BankDataDashboard({
       }
 
       if (allowedTimkerFolderIds && allowedTimkerFolderIds.size > 0) {
-        if (allowedTimkerFolderIds.has(doc.folderId)) return true;
+        const canAccessTarget = (targetFolderId: string | null | undefined) =>
+          canAccessLockedFolderBranch({
+            folderId: targetFolderId,
+            lockedBranchIds,
+            folderById,
+            isAdmin,
+            isAuditor,
+            currentUserCrossTeam,
+            isKatim,
+            currentUserTimker,
+            cache: docLockCache,
+          });
+
+        if (allowedTimkerFolderIds.has(doc.folderId) && canAccessTarget(doc.folderId)) {
+          return true;
+        }
         const parentFolderId = rawDocById.get(
           doc.targetDocumentId ?? ""
         )?.folderId;
-        if (parentFolderId && allowedTimkerFolderIds.has(parentFolderId)) {
+        if (
+          parentFolderId &&
+          allowedTimkerFolderIds.has(parentFolderId) &&
+          canAccessTarget(parentFolderId)
+        ) {
           return true;
         }
         const linkedInAllowed = folderLinksState.some(
           (fl) =>
             fl.documentId === doc.id &&
-            allowedTimkerFolderIds.has(fl.targetFolderId)
+            allowedTimkerFolderIds.has(fl.targetFolderId) &&
+            canAccessTarget(fl.targetFolderId)
         );
         if (linkedInAllowed) return true;
       }
