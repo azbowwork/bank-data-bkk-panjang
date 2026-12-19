@@ -5897,6 +5897,15 @@ export function BankDataDashboard({
                                       Preview
                                     </a>
                                   ) : null}
+                                  {!(doc as unknown as Record<string, unknown>).verifiedAt && !(doc as unknown as Record<string, unknown>).isVerified ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyDocumentLink(doc)}
+                                      className="rounded border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 cursor-pointer"
+                                    >
+                                      Salin Link
+                                    </button>
+                                  ) : null}
                                   {getDriveDocFolderHref(doc, folderById) ? (
                                     <a
                                       href={getDriveDocFolderHref(doc, folderById) ?? "#"}
