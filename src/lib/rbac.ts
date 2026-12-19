@@ -187,3 +187,45 @@ export function canAccessAllTimkers(params: {
 
   return checkRoles.has("admin") || checkRoles.has("auditor");
 }
+/**
+ * Akses lintas timker secara default bersifat viewer-only (baca/audit/pratinjau).
+ * Tidak otomatis membuka hak verifikasi, unggah, arsip, atau hapus timker lain.
+ */
+export function canViewAllTimkers(params: {
+  roles: AppRole[];
+  activeRole?: AppRole | null;
+  crossTeamAccess?: boolean | null;
+}): boolean {
+  return canAccessAllTimkers(params);
+}
+
+/**
+ * Verifikasi dokumen hanya boleh dilakukan oleh role berizin `verify_document`
+ * dan berada di timker yang sama dengan dokumen (kecuali `admin` global).
+ * `crossTeamAccess` / `auditor` TIDAK otomatis meloloskan verifikasi lintas timker.
+ */
+export function canVerifyDocumentInTimker(params: {
+  roles: AppRole[];
+  activeRole?: AppRole | null;
+  userTimker?: string | null;
+  docTimker?: string | null;
+}): boolean {
+  const checkRoles = new Set<AppRole>(params.roles);
+  if (params.activeRole) {
+    checkRoles.add(params.activeRole);
+  }
+
+  const hasVerifyPerm = Array.from(checkRoles).some((r) =>
+    hasPermission(r, "verify_document")
+  );
+  if (!hasVerifyPerm) return false;
+
+  // Admin tetap diizinkan lintas timker jika memang dibutuhkan operasional
+  if (checkRoles.has("admin")) return true;
+
+  const userTeam = normalizeTimker(params.userTimker)?.toLowerCase() ?? null;
+  const docTeam = normalizeTimker(params.docTimker)?.toLowerCase() ?? null;
+
+  if (!userTeam || !docTeam) return false;
+  return userTeam === docTeam;
+}

@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db } from "@/db";
-import { documents } from "@/db/schema";
-import { assertPermission } from "@/lib/rbac";
+import { documents, folders, users } from "@/db/schema";
+import { assertPermission, canVerifyDocumentInTimker, normalizeRole, normalizeTimker, parseRoles } from "@/lib/rbac";
 import { recordAuditLog } from "@/lib/audit";
 
 // Daftar status verifikasi dokumen yang diperbolehkan setelah pemeriksaan
@@ -98,6 +98,64 @@ export async function POST(
     return NextResponse.json(
       { error: "Dokumen tidak ditemukan di database." },
       { status: 404 }
+    );
+  }
+
+  const actorEmail = session.user.email.trim().toLowerCase();
+  const actorRows = await db.select().from(users).where(eq(users.email, actorEmail)).limit(1);
+  const actor = actorRows[0];
+
+  const allFolders = await db.select().from(folders);
+  const folderMap = new Map(allFolders.map((f) => [f.id, f]));
+
+  let docTimker: string | undefined;
+  let currentFolderId = existingDoc.folderId ?? null;
+  const visited = new Set<string>();
+  while (currentFolderId && !visited.has(currentFolderId)) {
+    visited.add(currentFolderId);
+    const folder = folderMap.get(currentFolderId);
+    if (!folder) break;
+    const candidate = (folder as { timker?: string | null }).timker ?? folder.name ?? null;
+    const normalized = normalizeTimker(candidate);
+    if (normalized) {
+      docTimker = normalized;
+      break;
+    }
+    if (!folder.parentId) break;
+    currentFolderId = folder.parentId;
+  }
+
+  if (!docTimker && existingDoc.uploadedBy) {
+    const uploaderRows = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, existingDoc.uploadedBy.trim().toLowerCase()))
+      .limit(1);
+    const uploaderTimker = uploaderRows[0]?.timker;
+    if (typeof uploaderTimker === "string" && uploaderTimker.trim().length > 0) {
+      docTimker = normalizeTimker(uploaderTimker) ?? undefined;
+    }
+  }
+
+  const rawRoles: unknown =
+    (actor as { roles?: unknown } | undefined)?.roles ?? actor?.role ?? session.user.role;
+  const actorRoles = parseRoles(
+    Array.isArray(rawRoles) || typeof rawRoles === "string" ? rawRoles : null
+  );
+  const allowedByTimker = canVerifyDocumentInTimker({
+    roles: actorRoles,
+    activeRole: normalizeRole(session.user.role),
+    userTimker: actor?.timker ?? undefined,
+    docTimker,
+  });
+
+  if (!allowedByTimker) {
+    return NextResponse.json(
+      {
+        error:
+          "Akses ditolak: verifikasi dokumen hanya diizinkan untuk tim kerja yang sama (akses lintas timker bersifat viewer-only).",
+      },
+      { status: 403 }
     );
   }
 
