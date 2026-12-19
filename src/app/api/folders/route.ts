@@ -19,16 +19,6 @@ export async function GET(req: NextRequest) {
 
   const categoryParam = req.nextUrl.searchParams.get("category")?.trim();
 
-  if (categoryParam === "master_data" || categoryParam === "penilaian") {
-    const filtered = await db
-      .select()
-      .from(folders)
-      .where(eq(folders.category, categoryParam))
-      .orderBy(asc(folders.name));
-
-    return NextResponse.json({ folders: filterLocked(filtered) });
-  }
-
   const role = String((session.user as { activeRole?: string; role?: string }).activeRole ?? (session.user as { role?: string }).role ?? "").toLowerCase();
   const isAdmin = role === "admin" || role === "superadmin";
   const filterLocked = (rows: typeof allFolders) => {
@@ -47,12 +37,24 @@ export async function GET(req: NextRequest) {
     }
     return rows.filter((f) => !blocked.has(f.id));
   };
+
+
   const allFolders = await db
     .select()
     .from(folders)
     .orderBy(asc(folders.category), asc(folders.name));
 
+
+  if (categoryParam === "master_data" || categoryParam === "penilaian") {
+    const filtered = allFolders.filter((f) => f.category === categoryParam);
+
+    return NextResponse.json({ folders: filterLocked(filtered) });
+  }
+
+
   return NextResponse.json({ folders: filterLocked(allFolders) });
+
+
 }
 
 // POST /api/folders
