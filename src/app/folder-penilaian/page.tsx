@@ -211,7 +211,15 @@ export default function FolderPenilaianPage() {
   }, []);
 
   useEffect(() => {
-    void fetchSubfolderTree(null);
+    let active = true;
+    queueMicrotask(() => {
+      if (active) {
+        void fetchSubfolderTree(null);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchSubfolderTree]);
 
   const buttons = useMemo(() => {
