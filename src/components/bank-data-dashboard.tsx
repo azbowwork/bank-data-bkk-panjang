@@ -1528,9 +1528,19 @@ export function BankDataDashboard({
       const docTimker =
         doc.timkerCode ||
         extractTimkerKeyFromText(
-          hierarchicalFoldersMemoPath.get(doc.folderId) ??
-            folderById.get(doc.folderId)?.name ??
-            ""
+          (() => {
+            const parts: string[] = [];
+            const seen = new Set<string>();
+            let cur: string | null | undefined = doc.folderId;
+            while (cur && !seen.has(cur)) {
+              seen.add(cur);
+              const f = folderById.get(cur);
+              if (!f) break;
+              if (f.name) parts.unshift(f.name);
+              cur = f.parentId ?? null;
+            }
+            return parts.join("/");
+          })()
         ) ||
         extractTimkerKeyFromText(doc.createdByLabel);
 
