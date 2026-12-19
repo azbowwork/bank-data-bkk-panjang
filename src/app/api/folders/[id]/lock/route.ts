@@ -83,7 +83,7 @@ export async function PATCH(
         : `Kunci folder '${folder.name}' berhasil dibuka.`,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Gagal mengubah status kunci folder.";
+    const msg = "Gagal mengubah status kunci folder.";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
