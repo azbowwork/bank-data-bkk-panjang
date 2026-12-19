@@ -61,22 +61,16 @@ export function AssessmentShortcutExplorer({
   );
   const [selectedBranchId, setSelectedBranchId] = useState<string>("");
 
-  useEffect(() => {
-    if (assessmentGroups.length === 0) {
-      setSelectedGroupId("");
-      setSelectedBranchId("");
-      return;
-    }
-    if (!assessmentGroups.some((g) => g.id === selectedGroupId)) {
-      const firstId = assessmentGroups[0].id;
-      setSelectedGroupId(firstId);
-      setSelectedBranchId(firstId);
-    }
+  const effectiveGroupId = useMemo(() => {
+    if (assessmentGroups.length === 0) return "";
+    return assessmentGroups.some((g) => g.id === selectedGroupId)
+      ? selectedGroupId
+      : assessmentGroups[0].id;
   }, [assessmentGroups, selectedGroupId]);
 
   const branchOptions = useMemo(() => {
-    if (!selectedGroupId) return [];
-    const allowed = new Set<string>([selectedGroupId]);
+    if (!effectiveGroupId) return [];
+    const allowed = new Set<string>([effectiveGroupId]);
     let changed = true;
     while (changed) {
       changed = false;
@@ -97,19 +91,20 @@ export function AssessmentShortcutExplorer({
       .sort((a, b) =>
         a.label.localeCompare(b.label, "id", { sensitivity: "base" })
       );
-  }, [folders, selectedGroupId, folderPathById]);
+  }, [folders, effectiveGroupId, folderPathById]);
 
-  useEffect(() => {
-    if (branchOptions.length === 0) {
-      setSelectedBranchId("");
-      return;
+  const effectiveBranchId = useMemo(() => {
+    if (branchOptions.length === 0) return "";
+    if (branchOptions.some((b) => b.id === selectedBranchId)) {
+      return selectedBranchId;
     }
-    if (!branchOptions.some((b) => b.id === selectedBranchId)) {
-      setSelectedBranchId(selectedGroupId || branchOptions[0].id);
+    if (branchOptions.some((b) => b.id === effectiveGroupId)) {
+      return effectiveGroupId;
     }
-  }, [branchOptions, selectedBranchId, selectedGroupId]);
+    return branchOptions[0].id;
+  }, [branchOptions, selectedBranchId, effectiveGroupId]);
 
-  const activeBranchId = selectedBranchId || selectedGroupId;
+  const activeBranchId = effectiveBranchId || effectiveGroupId;
 
   const [masterSearch, setMasterSearch] = useState("");
   const [selectedMasterDocId, setSelectedMasterDocId] = useState<string>(
@@ -132,14 +127,11 @@ export function AssessmentShortcutExplorer({
     );
   }, [documents, masterSearch]);
 
-  useEffect(() => {
-    if (filteredMasterDocs.length === 0) {
-      setSelectedMasterDocId("");
-      return;
-    }
-    if (!filteredMasterDocs.some((d) => d.id === selectedMasterDocId)) {
-      setSelectedMasterDocId(filteredMasterDocs[0].id);
-    }
+  const effectiveMasterDocId = useMemo(() => {
+    if (filteredMasterDocs.length === 0) return "";
+    return filteredMasterDocs.some((d) => d.id === selectedMasterDocId)
+      ? selectedMasterDocId
+      : filteredMasterDocs[0].id;
   }, [filteredMasterDocs, selectedMasterDocId]);
 
   const linkedDocIdsInBranch = useMemo(() => {
@@ -258,7 +250,7 @@ export function AssessmentShortcutExplorer({
             />
             <div className="flex flex-wrap items-center gap-2">
               <select
-                value={selectedMasterDocId}
+                value={effectiveMasterDocId}
                 onChange={(e) => setSelectedMasterDocId(e.target.value)}
                 className="flex-1 min-w-[180px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
               >
