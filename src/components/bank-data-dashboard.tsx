@@ -235,6 +235,63 @@ function extractTimkerKeyFromText(text: string | null | undefined): string | nul
   return match ? `timker ${match[1]}` : null;
 }
 
+function canAccessLockedFolderBranch(params: {
+  folderId: string | null | undefined;
+  lockedBranchIds: ReadonlySet<string>;
+  folderById: ReadonlyMap<string, FolderItem>;
+  isAdmin: boolean;
+  isAuditor: boolean;
+  currentUserCrossTeam: boolean;
+  isKatim: boolean;
+  currentUserTimker: string | null | undefined;
+  cache?: Map<string, boolean>;
+}): boolean {
+  const {
+    folderId,
+    lockedBranchIds,
+    folderById,
+    isAdmin,
+    isAuditor,
+    currentUserCrossTeam,
+    isKatim,
+    currentUserTimker,
+    cache,
+  } = params;
+
+  if (isAdmin || isAuditor || currentUserCrossTeam) return true;
+  if (!folderId || !lockedBranchIds.has(folderId)) return true;
+
+  const myTimker = isKatim ? extractTimkerKeyFromText(currentUserTimker) : null;
+  if (!myTimker) return false;
+
+  if (cache && cache.has(folderId)) return cache.get(folderId)!;
+
+  const visited = new Set<string>();
+  let curId: string | null | undefined = folderId;
+  const names: string[] = [];
+  let allowed = false;
+
+  while (curId && !visited.has(curId)) {
+    visited.add(curId);
+    const cur = folderById.get(curId);
+    if (!cur) break;
+    if (cur.name) names.push(cur.name);
+    const directKey = extractTimkerKeyFromText(cur.name);
+    if (directKey) {
+      allowed = directKey === myTimker;
+      break;
+    }
+    curId = cur.parentId ?? null;
+  }
+
+  if (!allowed && names.length > 0) {
+    allowed = extractTimkerKeyFromText(names.join(" ")) === myTimker;
+  }
+
+  cache?.set(folderId, allowed);
+  return allowed;
+}
+
 function parseRolesFromRowData(u: {
   role?: string | null;
   rolesJson?: string | null;
@@ -1162,25 +1219,20 @@ export function BankDataDashboard({
     roleLower === "auditor" || userRolesList.includes("auditor");
 
   const visibleFolders = useMemo(() => {
-    if (isAdmin || isAuditor || currentUserCrossTeam) return activeFolders;
-    const myTimker = isKatim ? extractTimkerKeyFromText(currentUserTimker) : null;
-    return activeFolders.filter((f) => {
-      if (!lockedBranchIds.has(f.id)) return true;
-      if (!myTimker) return false;
-      const visited = new Set<string>();
-      let curId: string | null | undefined = f.id;
-      const names: string[] = [];
-      while (curId && !visited.has(curId)) {
-        visited.add(curId);
-        const cur = folderById.get(curId);
-        if (!cur) break;
-        if (cur.name) names.push(cur.name);
-        const directKey = extractTimkerKeyFromText(cur.name);
-        if (directKey) return directKey === myTimker;
-        curId = cur.parentId ?? null;
-      }
-      return extractTimkerKeyFromText(names.join(" ")) === myTimker;
-    });
+    const cache = new Map<string, boolean>();
+    return activeFolders.filter((f) =>
+      canAccessLockedFolderBranch({
+        folderId: f.id,
+        lockedBranchIds,
+        folderById,
+        isAdmin,
+        isAuditor,
+        currentUserCrossTeam,
+        isKatim,
+        currentUserTimker,
+        cache,
+      })
+    );
   }, [activeFolders, isAdmin, isAuditor, currentUserCrossTeam, isKatim, currentUserTimker, lockedBranchIds, folderById]);
 
   const hierarchicalFolders = useMemo(
@@ -1307,30 +1359,6 @@ export function BankDataDashboard({
     for (const f of folders) map.set(f.id, f.parentId ?? null);
     return map;
   }, [folders]);
-
-
-  const canViewLockedFolderBranch = useCallback(
-    (folderId: string | null | undefined) => {
-      if (isAdmin || isAuditor || currentUserCrossTeam) return true;
-      if (!isKatim || !folderId) return false;
-      const myTimker = extractTimkerKeyFromText(currentUserTimker);
-      if (!myTimker) return false;
-      const visited = new Set<string>();
-      let curId: string | null | undefined = folderId;
-      const names: string[] = [];
-      while (curId && !visited.has(curId)) {
-        visited.add(curId);
-        const f = folderById.get(curId);
-        if (!f) break;
-        if (f.name) names.push(f.name);
-        const directKey = extractTimkerKeyFromText(f.name);
-        if (directKey) return directKey === myTimker;
-        curId = f.parentId ?? null;
-      }
-      return extractTimkerKeyFromText(names.join(" ")) === myTimker;
-    },
-    [isAdmin, isAuditor, currentUserCrossTeam, isKatim, currentUserTimker, folderById]
-  );
 
 
   const hierarchicalFoldersMemoPath = useMemo(() => {
@@ -1522,32 +1550,26 @@ export function BankDataDashboard({
   }, [autoMatchedVerifiers]);
 
   const visibleDocuments = useMemo<ResolvedDocumentItem[]>(() => {
+    const docLockCache = new Map<string, boolean>();
     return resolvedDocuments.filter((doc) => {
       if (doc.isArchived === 1) return false;
       const docFolder = folderById.get(doc.folderId);
       if (docFolder?.isArchived === 1) return false;
       if (isAdmin || isAuditor || currentUserCrossTeam) return true;
-      if (doc.folderId && lockedBranchIds.has(doc.folderId)) {
-        const myTimker = isKatim ? extractTimkerKeyFromText(currentUserTimker) : null;
-        let allowed = false;
-        if (myTimker) {
-          const visited = new Set<string>();
-          let curId: string | null | undefined = doc.folderId;
-          const names: string[] = [];
-          while (curId && !visited.has(curId)) {
-            visited.add(curId);
-            const f = folderById.get(curId);
-            if (!f) break;
-            if (f.name) names.push(f.name);
-            const directKey = extractTimkerKeyFromText(f.name);
-            if (directKey) { allowed = directKey === myTimker; break; }
-            curId = f.parentId ?? null;
-          }
-          if (!allowed && names.length > 0) {
-            allowed = extractTimkerKeyFromText(names.join(" ")) === myTimker;
-          }
-        }
-        if (!allowed) return false;
+      if (
+        !canAccessLockedFolderBranch({
+          folderId: doc.folderId,
+          lockedBranchIds,
+          folderById,
+          isAdmin,
+          isAuditor,
+          currentUserCrossTeam,
+          isKatim,
+          currentUserTimker,
+          cache: docLockCache,
+        })
+      ) {
+        return false;
       }
 
       if (allowedTimkerFolderIds && allowedTimkerFolderIds.size > 0) {
