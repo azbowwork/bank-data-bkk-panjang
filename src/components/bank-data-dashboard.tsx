@@ -6133,6 +6133,14 @@ export function BankDataDashboard({
                                     Folder
                                   </a>
                                 ) : null}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyDocumentLink(doc)}
+                                    title="Salin link kanonis dokumen"
+                                    className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 cursor-pointer whitespace-nowrap shrink-0"
+                                  >
+                                    Salin Link
+                                  </button>
                                 {canLinkAssessment ? (
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     {(() => {
