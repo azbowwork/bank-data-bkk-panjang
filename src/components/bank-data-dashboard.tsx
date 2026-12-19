@@ -1288,6 +1288,30 @@ export function BankDataDashboard({
     return map;
   }, [folders]);
 
+  const canViewLockedFolderBranch = useCallback(
+    (folderId: string | null | undefined) => {
+      if (isAdmin || isAuditor || currentUserCrossTeam) return true;
+      if (!isKatim || !folderId) return false;
+      const myTimker = extractTimkerKeyFromText(currentUserTimker);
+      if (!myTimker) return false;
+      const visited = new Set<string>();
+      let curId: string | null | undefined = folderId;
+      const names: string[] = [];
+      while (curId && !visited.has(curId)) {
+        visited.add(curId);
+        const f = folderById.get(curId);
+        if (!f) break;
+        if (f.name) names.push(f.name);
+        const directKey = extractTimkerKeyFromText(f.name);
+        if (directKey) return directKey === myTimker;
+        curId = f.parentId ?? null;
+      }
+      return extractTimkerKeyFromText(names.join(" ")) === myTimker;
+    },
+    [isAdmin, isAuditor, currentUserCrossTeam, isKatim, currentUserTimker, folderById]
+  );
+
+
   const hierarchicalFoldersMemoPath = useMemo(() => {
     const map = new Map<string, string>();
     for (const f of hierarchicalFolders) map.set(f.id, f.pathLabel);
@@ -3408,23 +3432,6 @@ export function BankDataDashboard({
     [folders]
   );
 
-  function canViewLockedFolderBranch(folderId: string | null | undefined) {
-    if (isAdmin || isAuditor || currentUserCrossTeam) return true;
-    if (!isKatim || !folderId) return false;
-    const myTimker = extractTimkerKeyFromText(currentUserTimker);
-    if (!myTimker) return false;
-    const visited = new Set<string>();
-    let curId: string | null | undefined = folderId;
-    while (curId && !visited.has(curId)) {
-      visited.add(curId);
-      const f = folderById.get(curId);
-      const pathLabel = folderPathById.get(curId) ?? f?.name ?? "";
-      const key = extractTimkerKeyFromText(`${pathLabel} ${f?.name ?? ""}`);
-      if (key) return key === myTimker;
-      curId = f?.parentId ?? null;
-    }
-    return false;
-  }
   function canToggleFolderLock(folder: { id: string; name: string; pathLabel?: string }) {
     if (isAdmin || currentUserCrossTeam) return true;
     if (!isKatim) return false;
