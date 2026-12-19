@@ -2232,8 +2232,12 @@ export function BankDataDashboard({
         );
       }
 
-      for (let i = 0; i < queue.length; i++) {
-        const file = queue[i];
+      const createdEntries: Array<{ index: number; doc: DocumentItem }> = [];
+      const concurrency = Math.min(4, queue.length);
+      let nextIndex = 0;
+
+      const uploadOne = async (index: number) => {
+        const file = queue[index];
         const formData = new FormData();
         formData.append("file", file);
         formData.append("folderId", uploadFolderId);
@@ -2242,7 +2246,7 @@ export function BankDataDashboard({
         if (baseTitle) {
           formData.append(
             "title",
-            queue.length > 1 ? `${baseTitle} (${i + 1})` : baseTitle
+            queue.length > 1 ? `${baseTitle} (${index + 1})` : baseTitle
           );
         }
         if (uploadCreatedByLabel.trim()) {
@@ -2270,7 +2274,7 @@ export function BankDataDashboard({
               reason:
                 "Ukuran berkas melebihi batas unggah langsung (~4 MB). Hubungi admin atau tim verifikator Timker masing-masing.",
             });
-            continue;
+            return;
           }
 
           const data = await res.json().catch(() => ({}));
@@ -2279,7 +2283,7 @@ export function BankDataDashboard({
               name: file.name,
               reason: data.error || `Gagal unggah (HTTP ${res.status}).`,
             });
-            continue;
+            return;
           }
 
           const createdDoc: DocumentItem = {
@@ -2291,7 +2295,7 @@ export function BankDataDashboard({
               data.document?.assignedVerifiers ?? selectedVerifierEmails,
             timkerCode: data.document?.timkerCode ?? detectedTimkerKey,
           };
-          createdDocs.push(createdDoc);
+          createdEntries.push({ index, doc: createdDoc });
           successNames.push(file.name);
         } catch {
           failedItems.push({
@@ -2299,7 +2303,20 @@ export function BankDataDashboard({
             reason: "Terjadi kesalahan jaringan saat mengunggah.",
           });
         }
-      }
+      };
+
+      await Promise.all(
+        Array.from({ length: concurrency }, async () => {
+          while (true) {
+            const current = nextIndex++;
+            if (current >= queue.length) break;
+            await uploadOne(current);
+          }
+        })
+      );
+
+      createdEntries.sort((a, b) => a.index - b.index);
+      createdDocs.push(...createdEntries.map((item) => item.doc));
 
       if (createdDocs.length > 0) {
         setDocuments((prev) => [...createdDocs.reverse(), ...prev]);
