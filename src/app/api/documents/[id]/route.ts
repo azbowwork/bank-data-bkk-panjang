@@ -61,6 +61,7 @@ export async function DELETE(
       .from(folderLinks)
       .where(eq(folderLinks.documentId, doc.id));
 
+    const driveWarnings: string[] = [];
     try {
       const drive = getDriveClient();
       if (drive) {
@@ -69,28 +70,38 @@ export async function DELETE(
             fl.googleDriveShortcutId &&
             !fl.googleDriveShortcutId.startsWith("mock-")
           ) {
-            await drive.files
-              .delete({
+            try {
+              await drive.files.delete({
                 fileId: fl.googleDriveShortcutId,
                 supportsAllDrives: true,
-              })
-              .catch(() => null);
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              driveWarnings.push(`shortcut:${fl.googleDriveShortcutId} (${msg})`);
+              console.warn("[DELETE /api/documents] Gagal hapus shortcut Drive:", fl.googleDriveShortcutId, msg);
+            }
           }
         }
         if (
           doc.googleDriveFileId &&
           !doc.googleDriveFileId.startsWith("mock-")
         ) {
-          await drive.files
-            .delete({
+          try {
+            await drive.files.delete({
               fileId: doc.googleDriveFileId,
               supportsAllDrives: true,
-            })
-            .catch(() => null);
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            driveWarnings.push(`file:${doc.googleDriveFileId} (${msg})`);
+            console.warn("[DELETE /api/documents] Gagal hapus file Drive:", doc.googleDriveFileId, msg);
+          }
         }
       }
-    } catch {
-      // Abaikan kegagalan hapus di Drive bila file sudah tidak ada
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      driveWarnings.push(`client (${msg})`);
+      console.warn("[DELETE /api/documents] Error inisialisasi Drive:", msg);
     }
 
     await db.delete(folderLinks).where(eq(folderLinks.documentId, doc.id));
