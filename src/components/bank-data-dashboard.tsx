@@ -5008,7 +5008,7 @@ export function BankDataDashboard({
                     const nextOpen = !isOpen;
                     setShowVerificationBellPanel(nextOpen);
                     if (canViewEvaluatorNotif) {
-                      setShowEvaluatorAlerts(nextOpen);
+                      setShowEvaluatorAlerts(nextOpen && evaluatorAlerts.length > 0);
                       if (nextOpen) {
                         setEvaluatorAlerts((prev) =>
                           prev.map((item) => ({ ...item, read: true }))
@@ -5028,7 +5028,7 @@ export function BankDataDashboard({
                   title="Notifikasi"
                   className="relative rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 hover:bg-slate-50 cursor-pointer flex items-center gap-1.5"
                 >
-                  <span aria-hidden="true">??</span>
+                  <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></svg>
                   {badgeCount > 0 ? (
                     <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
                       {badgeCount}
