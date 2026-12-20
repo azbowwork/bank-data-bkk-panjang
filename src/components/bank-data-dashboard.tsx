@@ -1875,7 +1875,7 @@ export function BankDataDashboard({
         isRev
           ? `Notifikasi Revisi: ${docName}`
           : `Notifikasi Penolakan: ${docName}`,
-        `Dikirim ke pengunggah (${recipientEmail || recipientUserId || "akun terkait"}): ${
+        `Status tercatat untuk pengunggah (${recipientEmail || recipientUserId || "akun terkait"} — cek di dashboard): ${
           notes.trim() ||
           (isRev
             ? "Dokumen perlu diperbaiki sesuai catatan verifikator."
@@ -1887,28 +1887,7 @@ export function BankDataDashboard({
 
       if (!recipientEmail && !recipientUserId) return;
 
-      try {
-        await fetch("/api/notifications", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            recipientUserId,
-            recipientEmail,
-            type: isRev ? "DOC_REVISION" : "DOC_REJECTED",
-            title: isRev
-              ? `Dokumen Perlu Revisi: ${docName}`
-              : `Dokumen Ditolak: ${docName}`,
-            message:
-              notes.trim() ||
-              (isRev
-                ? "Dokumen memerlukan perbaikan sesuai catatan verifikator."
-                : "Dokumen ditolak oleh verifikator."),
-            documentId: doc.id,
-          }),
-        }).catch(() => null);
-      } catch {
-        // Abaikan jika endpoint notifikasi belum tersedia
-      }
+      // Endpoint /api/notifications belum tersedia; notifikasi in-app mengandalkan status & catatan dokumen.
     },
     [pushNotice]
   );
@@ -2955,7 +2934,7 @@ export function BankDataDashboard({
           "Verifikasi Berhasil",
           data.message ||
             (status === "revision" || status === "rejected"
-              ? `Status ${status.toUpperCase()} disimpan (ditandai merah & belum dapat digunakan), dan notifikasi dikirim ke pengunggah.`
+              ? `Status ${status.toUpperCase()} disimpan (ditandai merah & belum dapat digunakan), catatan tersimpan untuk dilihat pengunggah di dashboard.`
               : "Dokumen disetujui (VERIFIED) dan siap digunakan/ditautkan."),
           "general"
         );
