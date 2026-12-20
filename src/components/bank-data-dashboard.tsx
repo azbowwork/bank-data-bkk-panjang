@@ -5174,6 +5174,19 @@ export function BankDataDashboard({
                               {isRev ? "REVISI" : "DITOLAK"}
                             </span>
                           </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                        <span>Folder: {doc.folderId || "-"}</span>
+                        <span>&middot;</span>
+                        <span className="font-mono">ID: {doc.id.slice(0, 8)}</span>
+                        <button
+                          type="button"
+                          disabled={deletingActionDocId === doc.id}
+                          onClick={() => void handleDeleteMyActionDoc(doc)}
+                          className="ml-auto rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer transition-colors"
+                        >
+                          {deletingActionDocId === doc.id ? "Menghapus..." : "Hapus"}
+                        </button>
+                      </div>
                           <p className="text-[11px] text-rose-800">
                             Catatan: {doc.verificationNotes || "Perlu perbaikan sesuai arahan verifikator."}
                           </p>
