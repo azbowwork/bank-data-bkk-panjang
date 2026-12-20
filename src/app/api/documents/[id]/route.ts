@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
-import { google } from "googleapis";
 import { createGoogleDriveClientFromEnv } from "@/lib/google-drive";
 import { auth } from "@/auth";
 import { db } from "@/db";
@@ -112,7 +111,7 @@ export async function DELETE(
     return NextResponse.json({
       message: `Dokumen '${doc.title}' berhasil dihapus.`,
     });
-  } catch (err) {
+  } catch {
     const msg =
       "Gagal menghapus dokumen.";
     return NextResponse.json({ error: msg }, { status: 500 });

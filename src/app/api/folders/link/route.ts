@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
-import { google } from "googleapis";
 import { createGoogleDriveClientFromEnv } from "@/lib/google-drive";
 import { auth } from "@/auth";
 import { db } from "@/db";
