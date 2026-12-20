@@ -7608,9 +7608,29 @@ export function BankDataDashboard({
             </section>
           ) : null}
         
-      <footer className="mt-10 border-t border-slate-200/80 pt-5 pb-7 text-center text-xs text-slate-500">
-        <p className="font-semibold text-slate-700">Balai Kekarantinaan Kesehatan Kelas I Panjang</p>
-        <p className="mt-0.5">Aplikasi dikembangkan oleh Aziz Ari Wibowo</p>
+      <footer className="mt-10 border-t border-slate-200/80 pt-5 pb-7 text-center text-xs text-slate-500 space-y-1">
+        <p className="font-medium text-slate-600">
+          Balai Kekarantinaan Kesehatan Kelas I Panjang &middot; Kementerian Kesehatan RI &middot; 2026
+        </p>
+        <p className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1">
+          <span>Dikembangkan oleh Aziz Ari Wibowo</span>
+          <span aria-hidden="true">&middot;</span>
+          <button
+            type="button"
+            onClick={() => setActiveTab("audit")}
+            className="text-slate-600 underline-offset-2 hover:text-emerald-700 hover:underline cursor-pointer"
+          >
+            Log Aktivitas
+          </button>
+          <span aria-hidden="true">/</span>
+          <button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+            className="text-slate-600 underline-offset-2 hover:text-emerald-700 hover:underline cursor-pointer"
+          >
+            Bantuan
+          </button>
+        </p>
       </footer>
       </main>
       {deepLinkModalOpen && deepLinkDocId ? (() => {
