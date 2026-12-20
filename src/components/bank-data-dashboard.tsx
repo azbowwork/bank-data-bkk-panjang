@@ -5026,11 +5026,31 @@ export function BankDataDashboard({
                   }}
                   aria-label="Notifikasi"
                   title="Notifikasi"
-                  className="relative rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 hover:bg-slate-50 cursor-pointer flex items-center gap-1.5"
+                  className={
+                    badgeCount > 0
+                      ? "relative rounded-xl border border-amber-300 bg-gradient-to-br from-amber-50 via-orange-50 to-rose-100 px-3 py-1.5 text-amber-800 shadow-sm ring-2 ring-amber-400/30 hover:from-amber-100 hover:to-rose-200 hover:border-rose-300 cursor-pointer flex items-center gap-1.5 transition-all"
+                      : "relative rounded-xl border border-sky-200 bg-gradient-to-br from-sky-50 via-indigo-50 to-violet-100 px-3 py-1.5 text-indigo-700 hover:from-sky-100 hover:to-violet-200 cursor-pointer flex items-center gap-1.5 transition-all"
+                  }
                 >
-                  <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></svg>
+                  <span className="relative flex items-center justify-center">
+                    <svg
+                      className={
+                        badgeCount > 0
+                          ? "h-4 w-4 text-amber-600 drop-shadow-[0_1px_1px_rgba(217,119,6,0.25)]"
+                          : "h-4 w-4 text-indigo-600"
+                      }
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 2a7 7 0 0 0-7 7v4.29l-1.71 1.7A1 1 0 0 0 4 17h16a1 1 0 0 0 .71-1.71L19 13.29V9a7 7 0 0 0-7-7Zm0 20a3 3 0 0 0 2.83-2H9.17A3 3 0 0 0 12 22Z" />
+                    </svg>
+                    {badgeCount > 0 ? (
+                      <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white" />
+                    ) : null}
+                  </span>
                   {badgeCount > 0 ? (
-                    <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                    <span className="rounded-full bg-gradient-to-r from-rose-600 to-amber-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow-xs">
                       {badgeCount}
                     </span>
                   ) : null}
