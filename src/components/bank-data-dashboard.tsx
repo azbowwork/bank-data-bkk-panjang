@@ -1757,6 +1757,30 @@ export function BankDataDashboard({
   const totalPendingVerificationCount =
     pendingUploadVerificationDocs.length + pendingDeleteVerificationDocs.length;
 
+  const [deletingActionDocId, setDeletingActionDocId] = useState<string | null>(null);
+  const handleDeleteMyActionDoc = async (doc: DocumentItem) => {
+    const ok = window.confirm(
+      `Hapus dokumen "${doc.title}" beserta file/tautan terkait di Google Drive?`
+    );
+    if (!ok) return;
+    setDeletingActionDocId(doc.id);
+    try {
+      const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.alert(data?.error || "Gagal menghapus dokumen.");
+        return;
+      }
+      setDocuments((prev) => prev.filter((item) => item.id !== doc.id));
+      window.alert(data?.message || "Dokumen berhasil dihapus.");
+    } catch {
+      window.alert("Terjadi kesalahan jaringan saat menghapus dokumen.");
+    } finally {
+      setDeletingActionDocId(null);
+    }
+  };
   const myActionDocs = useMemo(() => {
     const uid = (currentUser.id || "").toLowerCase();
     const email = (currentUser.email || "").toLowerCase();
@@ -7583,7 +7607,12 @@ export function BankDataDashboard({
               )}
             </section>
           ) : null}
-        </main>
+        
+      <footer className="mt-10 border-t border-slate-200/80 pt-5 pb-7 text-center text-xs text-slate-500">
+        <p className="font-semibold text-slate-700">Balai Kekarantinaan Kesehatan Kelas I Panjang</p>
+        <p className="mt-0.5">Aplikasi dikembangkan oleh Aziz Ari Wibowo</p>
+      </footer>
+      </main>
       {deepLinkModalOpen && deepLinkDocId ? (() => {
         const targetDoc =
           documents.find((d) => d.id === deepLinkDocId) ??
