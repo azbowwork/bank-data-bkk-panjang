@@ -1757,6 +1757,23 @@ export function BankDataDashboard({
   const totalPendingVerificationCount =
     pendingUploadVerificationDocs.length + pendingDeleteVerificationDocs.length;
 
+  const myActionDocs = useMemo(() => {
+    const uid = (currentUser.id || "").toLowerCase();
+    const email = (currentUser.email || "").toLowerCase();
+    const seen = new Set<string>();
+    return documents.filter((d) => {
+      if (d.isShortcut) return false;
+      const st = (d.verificationStatus || "").toLowerCase();
+      if (st !== "revision" && st !== "rejected") return false;
+      const byUid = uid && (d.uploadedBy || "").toLowerCase() === uid;
+      const byEmail = email && (d.uploadedByEmail || "").toLowerCase() === email;
+      if (!byUid && !byEmail) return false;
+      if (seen.has(d.id)) return false;
+      seen.add(d.id);
+      return true;
+    });
+  }, [documents, currentUser.id, currentUser.email]);
+
   const activeReviewDoc = useMemo<ResolvedDocumentItem | null>(
     () => (reviewingDocId ? (docById.get(reviewingDocId) ?? null) : null),
     [reviewingDocId, docById]
@@ -4978,63 +4995,48 @@ export function BankDataDashboard({
 
           <div className="flex flex-wrap items-center gap-2">
 
-{canViewVerificationBell ? (
-              <button
-                type="button"
-                onClick={() => {
-                  const nextOpen = !showVerificationBellPanel;
-                  setShowVerificationBellPanel(nextOpen);
-                  setShowEvaluatorAlerts(false);
-                  if (nextOpen) {
-                    requestAnimationFrame(() => {
-                      verificationPanelRef.current?.scrollIntoView({
-                        behavior: "smooth",
-                        block: "start",
+{(() => {
+              const badgeCount =
+                (canViewVerificationBell ? totalPendingVerificationCount : 0) +
+                myActionDocs.length +
+                (canViewEvaluatorNotif ? unreadEvaluatorAlertCount : 0);
+              const isOpen = showVerificationBellPanel || showEvaluatorAlerts;
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextOpen = !isOpen;
+                    setShowVerificationBellPanel(nextOpen);
+                    if (canViewEvaluatorNotif) {
+                      setShowEvaluatorAlerts(nextOpen);
+                      if (nextOpen) {
+                        setEvaluatorAlerts((prev) =>
+                          prev.map((item) => ({ ...item, read: true }))
+                        );
+                      }
+                    }
+                    if (nextOpen) {
+                      requestAnimationFrame(() => {
+                        verificationPanelRef.current?.scrollIntoView({
+                          behavior: "smooth",
+                          block: "start",
+                        });
                       });
-                    });
-                  }
-                }}
-                aria-label="Lonceng Verifikasi Dokumen"
-                title="Antrean Verifikasi Upload & Verifikasi Hapus"
-                className="relative rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 cursor-pointer flex items-center gap-1.5"
-              >
-                <span aria-hidden="true">🔔</span>
-                <span>Verifikasi</span>
-                <span className="rounded-full bg-amber-700 px-1.5 py-0.2 text-[10px] font-bold text-white">
-                  {totalPendingVerificationCount}
-                </span>
-              </button>
-            ) : null}
-
-            {canViewEvaluatorNotif ? (
-              <button
-                type="button"
-                onClick={() => {
-                  const nextOpen = !showEvaluatorAlerts;
-                  setShowEvaluatorAlerts(nextOpen);
-                  setShowVerificationBellPanel(false);
-                  setEvaluatorAlerts((prev) =>
-                    prev.map((item) => ({ ...item, read: true }))
-                  );
-                  if (nextOpen) {
-                    requestAnimationFrame(() => {
-                      evaluatorAlertsRef.current?.scrollIntoView({
-                        behavior: "smooth",
-                        block: "start",
-                      });
-                    });
-                  }
-                }}
-                className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 cursor-pointer flex items-center gap-1.5"
-              >
-                <span>Peringatan LKE</span>
-                {unreadEvaluatorAlertCount > 0 ? (
-                  <span className="rounded-full bg-indigo-700 px-1.5 py-0.2 text-[10px] font-bold text-white">
-                    {unreadEvaluatorAlertCount}
-                  </span>
-                ) : null}
-              </button>
-            ) : null}
+                    }
+                  }}
+                  aria-label="Notifikasi"
+                  title="Notifikasi"
+                  className="relative rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 hover:bg-slate-50 cursor-pointer flex items-center gap-1.5"
+                >
+                  <span aria-hidden="true">??</span>
+                  {badgeCount > 0 ? (
+                    <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                      {badgeCount}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })()}
 
             <button
               type="button"
@@ -5071,16 +5073,15 @@ export function BankDataDashboard({
         </header>
 
         <main className="w-full max-w-7xl mx-auto p-4 sm:p-5 space-y-5">
-          {canViewVerificationBell && showVerificationBellPanel ? (
+          {showVerificationBellPanel ? (
             <section ref={verificationPanelRef} className="rounded-xl border border-amber-200 bg-white p-4 shadow-sm space-y-3 scroll-mt-20">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                 <div>
                   <h2 className="text-xs font-bold text-slate-900">
-                    Pusat Antrean Verifikasi Dokumen
+                    Pusat Notifikasi & Antrean Dokumen
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    Klik <strong>Periksa</strong> untuk membuka preview &amp;
-                    aksi verifikasi (Setujui / Revisi / Tolak).
+                    Pantau status revisi/penolakan dokumen Anda serta antrean verifikasi sesuai hak akses.
                   </p>
                 </div>
                 <button
@@ -5092,6 +5093,54 @@ export function BankDataDashboard({
                 </button>
               </div>
 
+              <div className="rounded-lg border border-rose-200 bg-rose-50/40 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded bg-rose-700 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                    <span>Dokumen Saya</span>
+                    <span>Revisi / Ditolak</span>
+                  </span>
+                  <span className="text-xs font-bold text-rose-950">
+                    {myActionDocs.length} dokumen
+                  </span>
+                </div>
+                {myActionDocs.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Tidak ada dokumen milik Anda yang berstatus revisi atau ditolak.
+                  </p>
+                ) : (
+                  <ul className="space-y-1.5 max-h-48 overflow-y-auto text-xs">
+                    {myActionDocs.map((doc) => {
+                      const isRev = (doc.verificationStatus || "").toLowerCase() === "revision";
+                      return (
+                        <li
+                          key={doc.id}
+                          className="rounded border border-rose-200/80 bg-white px-2.5 py-2 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-900 truncate">
+                              {doc.title}
+                            </span>
+                            <span
+                              className={
+                                isRev
+                                  ? "shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"
+                                  : "shrink-0 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-900"
+                              }
+                            >
+                              {isRev ? "REVISI" : "DITOLAK"}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-rose-800">
+                            Catatan: {doc.verificationNotes || "Perlu perbaikan sesuai arahan verifikator."}
+                          </p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+
+              {canViewVerificationBell ? (
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <div className="rounded-lg border border-sky-200 bg-sky-50/40 p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -5170,6 +5219,7 @@ export function BankDataDashboard({
                   )}
                 </div>
               </div>
+              ) : null}
             </section>
           ) : null}
 
